@@ -58,6 +58,24 @@ final class GboardClipboardSyncSettingsSection {
                     return buildConnectedClientsScreen(host);
                 }
             };
+    private final GboardPatchesSettingsContract.Feature hubSyncFeature =
+            new GboardPatchesSettingsContract.Feature() {
+                @Override
+                public String getEntryTitle() {
+                    return "u32.top Hub Sync";
+                }
+
+                @Override
+                public String getEntrySummary() {
+                    return "Universal sync with Windows & u32.top/clip";
+                }
+
+                @Override
+                public GboardPatchesSettingsContract.Screen buildScreen(
+                        GboardPatchesSettingsContract.FeatureHost host) {
+                    return buildHubSyncScreen(host);
+                }
+            };
 
     GboardClipboardSyncSettingsSection(Context context) {
         this(new ContextTextLookup(context));
@@ -124,6 +142,17 @@ final class GboardClipboardSyncSettingsSection {
                 true,
                 enabled,
                 value -> applyEnabledWithPermission(host, value)));
+        boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
+        String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
+        String hubToken = WebClipboardPreferences.getHubToken(preferences);
+        generalRows.add(new GboardPatchesSettingsContract.NavigationRow(
+                "u32.top Hub Sync",
+                hubEnabled && !hubToken.isEmpty()
+                        ? "Syncing with " + hubUrl
+                        : "Universal sync with Windows & u32.top/clip",
+                hubEnabled ? "On" : "Off",
+                true,
+                () -> GboardPatchesSettingsContract.openFeature(host, hubSyncFeature)));
 
         List<GboardPatchesSettingsContract.Row> securityRows =
                 new ArrayList<GboardPatchesSettingsContract.Row>();
@@ -188,6 +217,26 @@ final class GboardClipboardSyncSettingsSection {
                 enabled,
                 () -> GboardPatchesSettingsContract.openFeature(host, connectedClientsFeature)));
 
+        return new GboardPatchesSettingsContract.Screen(
+                entryTitle,
+                headerBadge,
+                entryTitle,
+                entrySummary,
+                Collections.emptyList(),
+                java.util.Arrays.asList(
+                        new GboardPatchesSettingsContract.Section(sectionGeneral, generalRows),
+                        new GboardPatchesSettingsContract.Section(sectionSecurity, securityRows),
+                        new GboardPatchesSettingsContract.Section(sectionNetwork, networkRows),
+                        new GboardPatchesSettingsContract.Section(
+                                sectionConnectedClients,
+                                clientsRows)),
+                GboardPatchesSettingsContract.RefreshPolicy.liveStatusOnly(1_000L));
+    }
+
+    private GboardPatchesSettingsContract.Screen buildHubSyncScreen(
+            GboardPatchesSettingsContract.FeatureHost host) {
+        Context context = host.getContext();
+        SharedPreferences preferences = WebClipboardPreferences.preferences(context);
         boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
         String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
         String hubToken = WebClipboardPreferences.getHubToken(preferences);
@@ -196,7 +245,8 @@ final class GboardClipboardSyncSettingsSection {
         String tokenMask = hubToken.isEmpty() ? "Not set"
                 : (hubToken.length() > 10 ? hubToken.substring(0, 10) + "..." : "Set");
 
-        List<GboardPatchesSettingsContract.Row> hubRows = new ArrayList<GboardPatchesSettingsContract.Row>();
+        List<GboardPatchesSettingsContract.Row> hubRows =
+                new ArrayList<GboardPatchesSettingsContract.Row>();
         hubRows.add(new GboardPatchesSettingsContract.ToggleRow(
                 "Enable u32.top Hub Sync",
                 "Push copies automatically & pull Windows clips when Gboard opens.",
@@ -261,20 +311,14 @@ final class GboardClipboardSyncSettingsSection {
                 () -> U32HubSyncClient.pullSinceIfNeededAsync(context, true)));
 
         return new GboardPatchesSettingsContract.Screen(
-                entryTitle,
+                "u32.top Hub Sync",
                 headerBadge,
-                entryTitle,
-                entrySummary,
+                "u32.top Hub Sync",
+                "Sync clipboard across Pixel, Windows & u32.top/clip over Tailscale.",
                 Collections.emptyList(),
-                java.util.Arrays.asList(
-                        new GboardPatchesSettingsContract.Section(sectionGeneral, generalRows),
-                        new GboardPatchesSettingsContract.Section("u32.top Hub Sync", hubRows),
-                        new GboardPatchesSettingsContract.Section(sectionSecurity, securityRows),
-                        new GboardPatchesSettingsContract.Section(sectionNetwork, networkRows),
-                        new GboardPatchesSettingsContract.Section(
-                                sectionConnectedClients,
-                                clientsRows)),
-                GboardPatchesSettingsContract.RefreshPolicy.liveStatusOnly(1_000L));
+                Collections.singletonList(
+                        new GboardPatchesSettingsContract.Section("u32.top Hub Sync", hubRows)),
+                GboardPatchesSettingsContract.RefreshPolicy.NONE);
     }
 
     private GboardPatchesSettingsContract.Screen buildConnectedClientsScreen(

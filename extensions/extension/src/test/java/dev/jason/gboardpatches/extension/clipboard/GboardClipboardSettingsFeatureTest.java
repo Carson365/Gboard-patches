@@ -143,6 +143,37 @@ public final class GboardClipboardSettingsFeatureTest {
         Assert.assertEquals(0, clientsScreen.getSections().size());
     }
 
+    @Test
+    public void u32HubSyncSubpageExposesConfigAndToggleState() {
+        InMemorySharedPreferences preferences = new InMemorySharedPreferences();
+        WebClipboardPreferences.ensureDefaults(preferences);
+        CapturingHost host = new CapturingHost(preferences);
+
+        GboardPatchesSettingsContract.Screen webClipboardScreen =
+                new GboardClipboardSettingsFeature()
+                        .getWebClipboardFeature()
+                        .buildScreen(host);
+
+        invokeAction(findRow(webClipboardScreen, "u32.top Hub Sync"));
+
+        Assert.assertNotNull(host.openedFeature);
+        GboardPatchesSettingsContract.Screen hubScreen =
+                host.openedFeature.buildScreen(host);
+        Assert.assertEquals(1, hubScreen.getSections().size());
+        Assert.assertEquals("u32.top Hub Sync", hubScreen.getSections().get(0).getTitle());
+        GboardPatchesSettingsContract.ToggleRow enableRow =
+                (GboardPatchesSettingsContract.ToggleRow) findRow(hubScreen, "Enable u32.top Hub Sync");
+        Assert.assertFalse(enableRow.isChecked());
+        enableRow.getToggleAction().accept(true);
+        Assert.assertTrue(WebClipboardPreferences.isHubEnabled(preferences));
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(hubScreen, "Device Sync Token").getClass().getSimpleName());
+        Assert.assertEquals(
+                "CommandRow",
+                findRow(hubScreen, "Sync Now").getClass().getSimpleName());
+    }
+
     private static List<String> sectionTitles(List<GboardPatchesSettingsContract.Section> sections) {
         List<String> titles = new ArrayList<>();
         for (GboardPatchesSettingsContract.Section section : sections) {
