@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-07T18:54:42",
-  "description": "### u32.top Universal Clipboard Sync (v4.7.0-u32.1)\n\nFork of `jasonwu1994/Gboard-patches` (v4.7.0) adding end-to-end encrypted Tailscale WireGuard clipboard sync across Android (Gboard), Windows (`u32_clip_sync.py`), and `u32.top/clip`.\n\n* **Auto-push from Gboard**: pushes text and image copies directly via `ClipboardContentProvider` & clipboard listener.\n* **Privacy guard**: skips Android `EXTRA_IS_SENSITIVE` copies (OTPs / passwords) unless explicitly enabled.\n* **Instant pull & live SSE**: maintains live Tailscale SSE stream (`100.73.187.54:4180`) plus pull-on-open / clipboard-tab trigger with loop suppression.\n* **Dedicated Settings Subpage**: **Patches -> Clipboard -> Web Clipboard -> u32.top Hub Sync**.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.1/patches-4.7.0-u32.1.mpp",
+  "created_at": "2026-12-07T23:05:29",
+  "description": "### u32.top Universal Clipboard Sync (v4.7.0-u32.2)\n\nPure **u32.top Hub Sync** replacement for Web Clipboard on top of `jasonwu1994/Gboard-patches` (v4.7.0 / Gboard 18.5.4):\n\n* **Pure u32.top Hub UI & Tile**: Replaces the legacy LAN port 8080 / pairing code / Connected Clients UI and Quick Settings tile with dedicated **u32.top Hub Sync** controls and live SSE status.\n* **Background Live SSE Keepalive**: Starts Tailscale SSE (`100.73.187.54:4180`) automatically in `LatinIME.onCreate` / keyboard open, with an optional foreground service & `u32.top Sync` Quick Settings tile for always-on sync when Gboard is closed.\n* **Plain-Text SQLite Insert + Foreground Backfill**: Captures plain-text and sensitive inserts from `ClipboardContentProvider.insert` (`uri == null`), decouples Hub image uploads from the old LAN portal, and backfills missed Android primary clips when Gboard gains focus.\n* **Privacy Guard**: Skips Android `EXTRA_IS_SENSITIVE` and Gboard `sensitive=1` rows unless explicitly enabled.\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.2/patches-4.7.0-u32.2.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.1"
+  "version": "4.7.0-u32.2"
 }
