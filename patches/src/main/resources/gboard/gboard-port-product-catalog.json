@@ -2176,7 +2176,8 @@
         "patches/src/main/resources/web-clipboard-assets/icons.svg",
         "patches/src/main/resources/web-clipboard-assets/index.html",
         "patches/src/main/resources/web-clipboard-assets/index.txt",
-        "patches/src/main/resources/web-clipboard-res/drawable/ic_web_clipboard_tile.xml"
+        "patches/src/main/resources/web-clipboard-res/drawable/ic_web_clipboard_tile.xml",
+        "patches/src/main/resources/web-clipboard-res/xml/u32_network_security.xml"
       ],
       "contributions": [
         {
