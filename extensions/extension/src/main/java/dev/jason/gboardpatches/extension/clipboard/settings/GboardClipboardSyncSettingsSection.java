@@ -12,6 +12,7 @@ import dev.jason.gboardpatches.extension.R;
 import dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract;
 import dev.jason.gboardpatches.extension.settings.GboardSettingsText;
 import dev.jason.gboardpatches.extension.webclipboard.ClipboardSyncService;
+import dev.jason.gboardpatches.extension.webclipboard.U32HubSyncClient;
 import dev.jason.gboardpatches.extension.webclipboard.ClipboardSyncWebPortal;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardEndpointResolver;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
@@ -187,6 +188,78 @@ final class GboardClipboardSyncSettingsSection {
                 enabled,
                 () -> GboardPatchesSettingsContract.openFeature(host, connectedClientsFeature)));
 
+        boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
+        String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
+        String hubToken = WebClipboardPreferences.getHubToken(preferences);
+        String hubDevice = WebClipboardPreferences.getHubDevice(preferences);
+        boolean hubSyncSensitive = WebClipboardPreferences.isHubSyncSensitive(preferences);
+        String tokenMask = hubToken.isEmpty() ? "Not set"
+                : (hubToken.length() > 10 ? hubToken.substring(0, 10) + "..." : "Set");
+
+        List<GboardPatchesSettingsContract.Row> hubRows = new ArrayList<GboardPatchesSettingsContract.Row>();
+        hubRows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "Enable u32.top Hub Sync",
+                "Push copies automatically & pull Windows clips when Gboard opens.",
+                true,
+                hubEnabled,
+                value -> {
+                    WebClipboardPreferences.setHubEnabled(preferences, value);
+                    GboardPatchesSettingsContract.refresh(host);
+                }));
+        hubRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Hub URL",
+                hubUrl,
+                hubUrl,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "u32.top Hub URL",
+                        WebClipboardPreferences.DEFAULT_HUB_URL,
+                        hubUrl,
+                        value -> {
+                            WebClipboardPreferences.setHubUrl(preferences, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+        hubRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Device Sync Token",
+                "Generate on u32.top/clip -> Device Sync Setup",
+                tokenMask,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "Device Sync Token",
+                        "clip_...",
+                        hubToken,
+                        value -> {
+                            WebClipboardPreferences.setHubToken(preferences, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+        hubRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Device Name",
+                hubDevice,
+                hubDevice,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "Device Name",
+                        "Pixel 9 Pro XL",
+                        hubDevice,
+                        value -> {
+                            WebClipboardPreferences.setHubDevice(preferences, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+        hubRows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "Sync Sensitive Clips (OTP / Passwords)",
+                "Off by default: skips Android EXTRA_IS_SENSITIVE copies.",
+                hubEnabled,
+                hubSyncSensitive,
+                value -> {
+                    WebClipboardPreferences.setHubSyncSensitive(preferences, value);
+                    GboardPatchesSettingsContract.refresh(host);
+                }));
+        hubRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Sync Now",
+                "Pull latest clipboard item from u32.top/clip immediately.",
+                hubEnabled && !hubToken.isEmpty(),
+                () -> U32HubSyncClient.pullSinceIfNeededAsync(context, true)));
+
         return new GboardPatchesSettingsContract.Screen(
                 entryTitle,
                 headerBadge,
@@ -195,6 +268,7 @@ final class GboardClipboardSyncSettingsSection {
                 Collections.emptyList(),
                 java.util.Arrays.asList(
                         new GboardPatchesSettingsContract.Section(sectionGeneral, generalRows),
+                        new GboardPatchesSettingsContract.Section("u32.top Hub Sync", hubRows),
                         new GboardPatchesSettingsContract.Section(sectionSecurity, securityRows),
                         new GboardPatchesSettingsContract.Section(sectionNetwork, networkRows),
                         new GboardPatchesSettingsContract.Section(

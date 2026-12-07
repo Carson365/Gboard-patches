@@ -40,6 +40,7 @@ internal fun applyGboardWebClipboardManifest(document: Document) {
     WEB_CLIPBOARD_PERMISSIONS.forEach { permissionName ->
         ensureManifestUsesPermission(document, manifest, permissionName)
     }
+    application.setManifestAndroidAttribute("networkSecurityConfig", "@xml/u32_network_security")
 
     ensureManifestComponent(
         document,
@@ -120,6 +121,12 @@ private fun copyWebClipboardTileDrawable() = with(context) {
     val targetFile = this["res/drawable/ic_web_clipboard_tile.xml", false]
     targetFile.parentFile?.mkdirs()
     targetFile.outputStream().use { it.write(bytes) }
+    val netSecPath = "$WEB_CLIPBOARD_RESOURCE_ROOT/xml/u32_network_security.xml"
+    val netSecBytes = object {}.javaClass.classLoader.getResourceAsStream(netSecPath)?.use { it.readBytes() }
+        ?: error("Network security config \"$netSecPath\" not found")
+    val netSecTarget = this["res/xml/u32_network_security.xml", false]
+    netSecTarget.parentFile?.mkdirs()
+    netSecTarget.outputStream().use { it.write(netSecBytes) }
 }
 
 private val WEB_CLIPBOARD_PERMISSIONS = listOf(

@@ -52,6 +52,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             ensureClipboardListenerInstalled(context);
+            U32HubSyncClient.pullSinceIfNeededAsync(context, false);
         } catch (Throwable throwable) {
             logWarn("Failed to install Web Clipboard capture bootstrap", throwable);
         }
@@ -74,6 +75,9 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
             String text = values.getAsString("text");
             if (text != null && !text.isEmpty()) {
+                Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+                U32HubSyncClient.pushTextAsync(appCtx, text);
+                U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
                 return;
             }
             Long timestamp = values.getAsLong("timestamp");
@@ -137,21 +141,24 @@ public final class GboardWebClipboardCaptureBootstrap {
     private static void dispatchLoopbackIngress(Context context,
             ClipboardManager clipboardManager) {
         try {
-            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-            if (runtimeLookup.config == null) {
-                return;
-            }
-            if (!isExpectedPortalWithRetry(runtimeLookup.config)) {
-                return;
-            }
             ClipData clipData = currentClipboardData(clipboardManager);
-            if (clipData == null || isWebClipboardEcho(clipData)) {
+            if (clipData == null || isWebClipboardEcho(clipData) || U32HubSyncClient.shouldSkipClip(context, clipData)) {
                 return;
             }
             Uri imageUri = extractImageClipUri(context, clipData);
             if (imageUri != null) {
                 String declaredMime = resolveImageClipMimeType(context, clipData, imageUri);
-                dispatchImageUriWithConfig(context, imageUri, declaredMime, runtimeLookup.config);
+                byte[] imgBytes = readUriBytesBounded(context, imageUri, WebClipboardMediaStore.MAX_IMAGE_BYTES);
+                if (imgBytes != null && imgBytes.length > 0) {
+                    String mime = WebClipboardMediaStore.detectMimeType(imgBytes, declaredMime);
+                    if (mime != null) {
+                        U32HubSyncClient.pushImageAsync(context, imgBytes, mime, imageUri.getLastPathSegment());
+                    }
+                }
+                RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
+                if (runtimeLookup.config != null && isExpectedPortalWithRetry(runtimeLookup.config)) {
+                    dispatchImageUriWithConfig(context, imageUri, declaredMime, runtimeLookup.config);
+                }
                 return;
             }
             CharSequence text = currentClipboardText(context, clipData);
@@ -163,6 +170,12 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
 
+            U32HubSyncClient.pushTextAsync(context, normalizedText);
+
+            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
+            if (runtimeLookup.config == null || !isExpectedPortalWithRetry(runtimeLookup.config)) {
+                return;
+            }
             String hash = sha256Hex(normalizedText);
             long now = SystemClock.elapsedRealtime();
             if (hash.equals(lastDispatchedHash)
@@ -232,6 +245,7 @@ public final class GboardWebClipboardCaptureBootstrap {
         if (resolvedMime == null) {
             return;
         }
+        U32HubSyncClient.pushImageAsync(context, imageBytes, resolvedMime, uri.getLastPathSegment());
         String hash = WebClipboardMediaStore.sha256Hex(imageBytes);
         long now = SystemClock.elapsedRealtime();
         if (hash.equals(lastDispatchedHash)

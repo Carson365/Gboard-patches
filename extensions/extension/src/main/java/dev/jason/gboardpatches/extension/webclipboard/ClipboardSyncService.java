@@ -183,7 +183,8 @@ public final class ClipboardSyncService extends Service {
                 stopSelf();
                 return;
             }
-            WebClipboardTileController.markRuntimeActive(this, false);
+            U32HubSyncClient.stopSse();
+        WebClipboardTileController.markRuntimeActive(this, false);
             registerClipboardListener();
             refreshWebPortal();
         } catch (Throwable throwable) {
@@ -318,6 +319,7 @@ public final class ClipboardSyncService extends Service {
             }
         } else {
             WebClipboardTileController.markRuntimeActive(this, true);
+            U32HubSyncClient.startSseIfEnabled(this);
         }
         updateNotification("Open " + firstUrl(desiredPort));
         WebClipboardTileController.requestTileRefresh(this);
@@ -410,7 +412,7 @@ public final class ClipboardSyncService extends Service {
         ClipboardManager.OnPrimaryClipChangedListener listener = () -> {
             try {
                 ClipData clipData = currentPrimaryClip(clipboardManager);
-                if (clipData == null || isWebClipboardEcho(clipData)) {
+                if (clipData == null || isWebClipboardEcho(clipData) || U32HubSyncClient.shouldSkipClip(this, clipData)) {
                     return;
                 }
                 Uri imageUri = extractImageClipUri(clipData);

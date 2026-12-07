@@ -1,6 +1,7 @@
 package dev.jason.gboardpatches.extension.clipboard;
 
 import android.content.Context;
+import dev.jason.gboardpatches.extension.webclipboard.U32HubSyncClient;
 import android.text.TextUtils;
 import android.widget.TextView;
 
@@ -60,6 +61,7 @@ final class GboardClipboardUiHookAdapter {
                 return;
             }
             enforceAdapterTrim(receiver);
+            U32HubSyncClient.pullSinceIfNeededAsync(support.applicationContext(), false);
         });
     }
 

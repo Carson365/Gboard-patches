@@ -16,6 +16,13 @@ public final class WebClipboardPreferences {
     public static final String PREF_KEY_PAIRING_CODE = "pref_web_clipboard_pairing_code";
     public static final String PREF_KEY_LOOPBACK_INGRESS_TOKEN =
             "pref_web_clipboard_loopback_ingress_token";
+    public static final String PREF_KEY_HUB_ENABLED = "pref_u32_hub_enabled";
+    public static final String PREF_KEY_HUB_URL = "pref_u32_hub_url";
+    public static final String PREF_KEY_HUB_TOKEN = "pref_u32_hub_token";
+    public static final String PREF_KEY_HUB_DEVICE = "pref_u32_hub_device";
+    public static final String PREF_KEY_HUB_SYNC_SENSITIVE = "pref_u32_hub_sync_sensitive";
+    public static final String PREF_KEY_HUB_LAST_TS_MS = "pref_u32_hub_last_ts_ms";
+    public static final String DEFAULT_HUB_URL = "http://100.73.187.54:4180";
 
     public static final boolean DEFAULT_ENABLED = false;
     public static final int DEFAULT_PORT = 8080;
@@ -255,6 +262,83 @@ public final class WebClipboardPreferences {
             return digits.substring(digits.length() - 4);
         }
         return digits.toString();
+    }
+
+    public static boolean isHubEnabled(SharedPreferences preferences) {
+        if (preferences == null) return false;
+        Boolean b = readBooleanObject(preferences.getAll().get(PREF_KEY_HUB_ENABLED));
+        return b != null ? b.booleanValue() : false;
+    }
+
+    public static void setHubEnabled(SharedPreferences preferences, boolean enabled) {
+        if (preferences != null) preferences.edit().putBoolean(PREF_KEY_HUB_ENABLED, enabled).commit();
+    }
+
+    public static String getHubUrl(SharedPreferences preferences) {
+        if (preferences == null) return DEFAULT_HUB_URL;
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_URL);
+        String s = raw instanceof String ? ((String) raw).trim() : DEFAULT_HUB_URL;
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s.isEmpty() ? DEFAULT_HUB_URL : s;
+    }
+
+    public static void setHubUrl(SharedPreferences preferences, String url) {
+        if (preferences == null) return;
+        String s = url == null ? DEFAULT_HUB_URL : url.trim();
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        preferences.edit().putString(PREF_KEY_HUB_URL, s.isEmpty() ? DEFAULT_HUB_URL : s).commit();
+    }
+
+    public static String getHubToken(SharedPreferences preferences) {
+        if (preferences == null) return "";
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_TOKEN);
+        return raw instanceof String ? ((String) raw).trim() : "";
+    }
+
+    public static void setHubToken(SharedPreferences preferences, String token) {
+        if (preferences == null) return;
+        String clean = token == null ? "" : token.trim();
+        SharedPreferences.Editor ed = preferences.edit().putString(PREF_KEY_HUB_TOKEN, clean);
+        if (!clean.isEmpty()) ed.putBoolean(PREF_KEY_HUB_ENABLED, true);
+        ed.commit();
+    }
+
+    public static String getHubDevice(SharedPreferences preferences) {
+        String def = (android.os.Build.MODEL != null && !android.os.Build.MODEL.isBlank() ? "Pixel (" + android.os.Build.MODEL + ")" : "Android");
+        if (preferences == null) return def;
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_DEVICE);
+        String s = raw instanceof String ? ((String) raw).trim() : "";
+        return s.isEmpty() ? def : s;
+    }
+
+    public static void setHubDevice(SharedPreferences preferences, String device) {
+        if (preferences == null) return;
+        String clean = device == null ? "" : device.trim();
+        preferences.edit().putString(PREF_KEY_HUB_DEVICE, clean.isEmpty() ? (android.os.Build.MODEL != null && !android.os.Build.MODEL.isBlank() ? "Pixel (" + android.os.Build.MODEL + ")" : "Android") : clean).commit();
+    }
+
+    public static boolean isHubSyncSensitive(SharedPreferences preferences) {
+        if (preferences == null) return false;
+        Boolean b = readBooleanObject(preferences.getAll().get(PREF_KEY_HUB_SYNC_SENSITIVE));
+        return b != null ? b.booleanValue() : false;
+    }
+
+    public static void setHubSyncSensitive(SharedPreferences preferences, boolean syncSensitive) {
+        if (preferences != null) preferences.edit().putBoolean(PREF_KEY_HUB_SYNC_SENSITIVE, syncSensitive).commit();
+    }
+
+    public static long getHubLastTsMs(SharedPreferences preferences) {
+        if (preferences == null) return 0L;
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_LAST_TS_MS);
+        if (raw instanceof Number n) return n.longValue();
+        if (raw instanceof String s) {
+            try { return Long.parseLong(s); } catch (NumberFormatException ignored) {}
+        }
+        return 0L;
+    }
+
+    public static void setHubLastTsMs(SharedPreferences preferences, long tsMs) {
+        if (preferences != null) preferences.edit().putLong(PREF_KEY_HUB_LAST_TS_MS, tsMs).commit();
     }
 
     private static SharedPreferences.Editor ensureEditor(SharedPreferences.Editor editor,
