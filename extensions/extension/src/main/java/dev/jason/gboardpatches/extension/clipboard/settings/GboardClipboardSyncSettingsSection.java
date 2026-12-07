@@ -318,7 +318,7 @@ final class GboardClipboardSyncSettingsSection {
                 Collections.emptyList(),
                 Collections.singletonList(
                         new GboardPatchesSettingsContract.Section("u32.top Hub Sync", hubRows)),
-                GboardPatchesSettingsContract.RefreshPolicy.NONE);
+                GboardPatchesSettingsContract.RefreshPolicy.none());
     }
 
     private GboardPatchesSettingsContract.Screen buildConnectedClientsScreen(
