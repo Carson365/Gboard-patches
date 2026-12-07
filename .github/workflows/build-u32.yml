@@ -1,0 +1,43 @@
+name: Build u32.top Gboard Morphe Bundle
+
+on:
+  push:
+    branches:
+      - u32-hub-sync
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Test & Build .mpp
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build & Test
+        env:
+          GITHUB_ACTOR: ${{ github.repository_owner }}
+          GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN }}
+        run: ./gradlew :extensions:extension:test :patches:test :patches:buildAndroid generatePatchesList
+
+      - name: Upload Morphe Bundle Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gboard-patches-u32-mpp
+          path: |
+            patches/build/libs/patches-*.mpp
+            patches-bundle.json
