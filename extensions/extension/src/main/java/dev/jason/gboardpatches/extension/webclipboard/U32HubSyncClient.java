@@ -102,7 +102,7 @@ public final class U32HubSyncClient {
         if (!isConfigured(app)) {
             return;
         }
-        if (ECHO_SUPPRESSOR.shouldSuppress(text, SystemClock.elapsedRealtime())) {
+        if (ECHO_SUPPRESSOR.shouldSuppressClipboardEvent(text, SystemClock.elapsedRealtime())) {
             return;
         }
         String sha = sha256Hex(text);
