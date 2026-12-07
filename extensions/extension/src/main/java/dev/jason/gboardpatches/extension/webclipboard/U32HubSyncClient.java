@@ -45,6 +45,7 @@ public final class U32HubSyncClient {
     });
     private static final WebClipboardEchoSuppressor ECHO_SUPPRESSOR =
             new WebClipboardEchoSuppressor(ECHO_WINDOW_MS);
+    private static final Object PUSH_LOCK = new Object();
     private static final AtomicLong LAST_PULL_AT_MS = new AtomicLong(0L);
     private static final AtomicBoolean SSE_RUNNING = new AtomicBoolean(false);
     private static volatile String lastPushedSha = "";
@@ -84,6 +85,18 @@ public final class U32HubSyncClient {
         return !WebClipboardPreferences.isHubSyncSensitive(prefs);
     }
 
+    public static boolean isSensitiveSyncAllowed(Context context) {
+        if (context == null) {
+            return false;
+        }
+        SharedPreferences prefs = WebClipboardPreferences.preferences(context);
+        return WebClipboardPreferences.isHubSyncSensitive(prefs);
+    }
+
+    public static String getLastSyncedSha() {
+        return lastPushedSha;
+    }
+
     public static boolean isConfigured(Context context) {
         if (context == null) {
             return false;
@@ -106,12 +119,14 @@ public final class U32HubSyncClient {
             return;
         }
         String sha = sha256Hex(text);
-        long now = SystemClock.elapsedRealtime();
-        if (sha.equals(lastPushedSha) && (now - lastPushedAtMs) < 1_500L) {
-            return;
+        synchronized (PUSH_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            if (sha.equals(lastPushedSha) && (now - lastPushedAtMs) < 1_500L) {
+                return;
+            }
+            lastPushedSha = sha;
+            lastPushedAtMs = now;
         }
-        lastPushedSha = sha;
-        lastPushedAtMs = now;
 
         IO_EXECUTOR.execute(() -> {
             try {
@@ -188,6 +203,15 @@ public final class U32HubSyncClient {
     }
 
     public static void pullSinceIfNeededAsync(Context context, boolean force) {
+        syncOnKeyboardOpenAsync(context, force, null);
+    }
+
+    public static void syncOnKeyboardOpenAsync(Context context, Runnable backfillIfNoPull) {
+        syncOnKeyboardOpenAsync(context, false, backfillIfNoPull);
+    }
+
+    private static void syncOnKeyboardOpenAsync(
+            Context context, boolean force, Runnable backfillIfNoPull) {
         if (context == null) {
             return;
         }
@@ -211,59 +235,72 @@ public final class U32HubSyncClient {
         }
 
         IO_EXECUTOR.execute(() -> {
-            try {
-                SharedPreferences prefs = WebClipboardPreferences.preferences(app);
-                String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
-                String token = WebClipboardPreferences.getHubToken(prefs);
-                String device = WebClipboardPreferences.getHubDevice(prefs);
-                long sinceTs = WebClipboardPreferences.getHubLastTsMs(prefs);
-                String resp = httpRequest(
-                        hubUrl + "/clip/api/since?ts=" + sinceTs + "&limit=5&include_pinned=0",
-                        "GET", token, null, null, null, null);
-                if (resp == null) {
-                    if (force) {
-                        toast(app, "u32.top Hub unreachable.");
-                    }
-                    return;
-                }
-                JSONObject json = new JSONObject(resp);
-                long serverTs = json.optLong("server_ts_ms", 0L);
-                JSONArray items = json.optJSONArray("items");
-                boolean applied = false;
-                if (items != null && items.length() > 0) {
-                    for (int i = items.length() - 1; i >= 0; i--) {
-                        JSONObject item = items.optJSONObject(i);
-                        if (item == null) {
-                            continue;
-                        }
-                        if (!device.equals(item.optString("source"))
-                                && "text".equals(item.optString("kind", "text"))) {
-                            String txt = item.optString("text", "");
-                            if (!txt.isEmpty()) {
-                                applyInboundText(app, txt);
-                                applied = true;
-                                break;
-                            }
-                        }
-                    }
-                    JSONObject newest = items.optJSONObject(items.length() - 1);
-                    if (newest != null && newest.optLong("ts_ms", 0L) > serverTs) {
-                        serverTs = newest.optLong("ts_ms", 0L);
-                    }
-                }
-                if (serverTs > sinceTs) {
-                    updateLastTs(prefs, serverTs);
-                }
-                if (force) {
-                    toast(app, applied ? "Synced latest clip from u32.top" : "u32.top clipboard up to date");
-                }
-            } catch (Throwable t) {
-                logWarn("u32 pullSince failed", t);
-                if (force) {
-                    toast(app, "u32.top sync failed");
+            boolean pulled = pullSinceBlocking(app, force);
+            if (!pulled && backfillIfNoPull != null) {
+                try {
+                    backfillIfNoPull.run();
+                } catch (Throwable t) {
+                    logWarn("u32 foreground backfill failed", t);
                 }
             }
         });
+    }
+
+    private static boolean pullSinceBlocking(Context app, boolean force) {
+        try {
+            SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+            String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
+            String token = WebClipboardPreferences.getHubToken(prefs);
+            String device = WebClipboardPreferences.getHubDevice(prefs);
+            long sinceTs = WebClipboardPreferences.getHubLastTsMs(prefs);
+            String resp = httpRequest(
+                    hubUrl + "/clip/api/since?ts=" + sinceTs + "&limit=5&include_pinned=0",
+                    "GET", token, null, null, null, null);
+            if (resp == null) {
+                if (force) {
+                    toast(app, "u32.top Hub unreachable.");
+                }
+                return false;
+            }
+            JSONObject json = new JSONObject(resp);
+            long serverTs = json.optLong("server_ts_ms", 0L);
+            JSONArray items = json.optJSONArray("items");
+            boolean applied = false;
+            if (items != null && items.length() > 0) {
+                for (int i = items.length() - 1; i >= 0; i--) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    if (!device.equals(item.optString("source"))
+                            && "text".equals(item.optString("kind", "text"))) {
+                        String txt = item.optString("text", "");
+                        if (!txt.isEmpty()) {
+                            applyInboundText(app, txt);
+                            applied = true;
+                            break;
+                        }
+                    }
+                }
+                JSONObject newest = items.optJSONObject(items.length() - 1);
+                if (newest != null && newest.optLong("ts_ms", 0L) > serverTs) {
+                    serverTs = newest.optLong("ts_ms", 0L);
+                }
+            }
+            if (serverTs > sinceTs) {
+                updateLastTs(prefs, serverTs);
+            }
+            if (force) {
+                toast(app, applied ? "Synced latest clip from u32.top" : "u32.top clipboard up to date");
+            }
+            return applied;
+        } catch (Throwable t) {
+            logWarn("u32 pullSince failed", t);
+            if (force) {
+                toast(app, "u32.top sync failed");
+            }
+            return false;
+        }
     }
 
     public static synchronized void startSseIfEnabled(Context context) {
@@ -388,12 +425,15 @@ public final class U32HubSyncClient {
             return;
         }
         String sha = sha256Hex(text);
-        if (sha.equals(lastPushedSha) && (SystemClock.elapsedRealtime() - lastPushedAtMs) < ECHO_WINDOW_MS) {
-            return;
+        synchronized (PUSH_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            if (sha.equals(lastPushedSha) && (now - lastPushedAtMs) < ECHO_WINDOW_MS) {
+                return;
+            }
+            ECHO_SUPPRESSOR.markWebApplied(text, now);
+            lastPushedSha = sha;
+            lastPushedAtMs = now;
         }
-        ECHO_SUPPRESSOR.markWebApplied(text, SystemClock.elapsedRealtime());
-        lastPushedSha = sha;
-        lastPushedAtMs = SystemClock.elapsedRealtime();
 
         new Handler(Looper.getMainLooper()).post(() -> {
             try {

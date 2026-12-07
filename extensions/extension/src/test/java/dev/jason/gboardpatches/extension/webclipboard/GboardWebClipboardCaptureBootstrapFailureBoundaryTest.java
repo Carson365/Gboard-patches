@@ -114,5 +114,28 @@ public final class GboardWebClipboardCaptureBootstrapFailureBoundaryTest {
         freshRow.put("text", "");
         freshRow.put("timestamp", System.currentTimeMillis());
         GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(attachedProvider, freshRow);
+
+        ContentValues plainTextNoUri = new ContentValues();
+        plainTextNoUri.put("text", "copied plain text");
+        plainTextNoUri.put("sensitive", 0);
+        plainTextNoUri.put("timestamp", System.currentTimeMillis());
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(attachedProvider, plainTextNoUri);
+
+        ContentValues sensitiveTextNoUri = new ContentValues();
+        sensitiveTextNoUri.put("text", "otp-123456");
+        sensitiveTextNoUri.put("sensitive", 1);
+        sensitiveTextNoUri.put("timestamp", System.currentTimeMillis());
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(attachedProvider, sensitiveTextNoUri);
+    }
+
+    @Test
+    public void isSensitiveSyncAllowedRespectsPreference() {
+        Context appContext = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences prefs = WebClipboardPreferences.preferences(appContext);
+        WebClipboardPreferences.setHubSyncSensitive(prefs, false);
+        org.junit.Assert.assertFalse(U32HubSyncClient.isSensitiveSyncAllowed(appContext));
+        WebClipboardPreferences.setHubSyncSensitive(prefs, true);
+        org.junit.Assert.assertTrue(U32HubSyncClient.isSensitiveSyncAllowed(appContext));
+        WebClipboardPreferences.setHubSyncSensitive(prefs, false);
     }
 }

@@ -7,9 +7,16 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewTreeObserver;
+import android.view.Window;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
@@ -40,8 +47,13 @@ public final class GboardWebClipboardCaptureBootstrap {
     private static volatile Context installedContext;
     private static volatile ClipboardManager installedClipboardManager;
     private static volatile ClipboardManager.OnPrimaryClipChangedListener installedListener;
+    private static final int WINDOW_HOOK_MAX_ATTEMPTS = 6;
+    private static final long WINDOW_HOOK_RETRY_DELAY_MS = 350L;
+
     private static volatile String lastDispatchedHash;
     private static volatile long lastDispatchedElapsedMs;
+    private static volatile String lastBackfillMarker = "";
+    private static volatile int hookedImeIdentityHash;
 
     private GboardWebClipboardCaptureBootstrap() {
     }
@@ -53,8 +65,136 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
             ensureClipboardListenerInstalled(context);
             U32HubSyncClient.pullSinceIfNeededAsync(context, false);
+            if (receiver instanceof InputMethodService imeService) {
+                attachForegroundSyncObserver(imeService, context);
+            }
         } catch (Throwable throwable) {
             logWarn("Failed to install Web Clipboard capture bootstrap", throwable);
+        }
+    }
+
+    private static void attachForegroundSyncObserver(
+            InputMethodService imeService, Context context) {
+        Context appContext = context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : context;
+        int imeHash = System.identityHashCode(imeService);
+        if (hookedImeIdentityHash == imeHash) {
+            return;
+        }
+        hookedImeIdentityHash = imeHash;
+        Handler mainHandler = new Handler(Looper.getMainLooper());
+        scheduleWindowObserverAttach(imeService, appContext, mainHandler, 0);
+    }
+
+    private static void scheduleWindowObserverAttach(
+            InputMethodService imeService, Context appContext, Handler mainHandler, int attempt) {
+        try {
+            if (tryAttachWindowLayoutObserver(imeService, appContext)
+                    || attempt >= WINDOW_HOOK_MAX_ATTEMPTS) {
+                return;
+            }
+            mainHandler.postDelayed(
+                    () -> scheduleWindowObserverAttach(
+                            imeService, appContext, mainHandler, attempt + 1),
+                    WINDOW_HOOK_RETRY_DELAY_MS);
+        } catch (Throwable ignored) {
+            // Best effort.
+        }
+    }
+
+    private static boolean tryAttachWindowLayoutObserver(
+            InputMethodService imeService, Context appContext) {
+        try {
+            if (imeService.getWindow() == null) {
+                return false;
+            }
+            Window window = imeService.getWindow().getWindow();
+            if (window == null) {
+                return false;
+            }
+            View decorView = window.getDecorView();
+            if (decorView == null) {
+                return false;
+            }
+            final boolean[] wasVisible = { decorView.getWindowVisibility() == View.VISIBLE };
+            ViewTreeObserver observer = decorView.getViewTreeObserver();
+            if (observer == null || !observer.isAlive()) {
+                return false;
+            }
+            observer.addOnGlobalLayoutListener(() -> {
+                try {
+                    boolean isVisible = decorView.getWindowVisibility() == View.VISIBLE;
+                    if (isVisible && !wasVisible[0]) {
+                        wasVisible[0] = true;
+                        ClipboardManager cm = appContext.getSystemService(ClipboardManager.class);
+                        U32HubSyncClient.syncOnKeyboardOpenAsync(
+                                appContext, () -> backfillPrimaryClipOnOpen(appContext, cm));
+                    } else if (!isVisible) {
+                        wasVisible[0] = false;
+                    }
+                } catch (Throwable ignored) {
+                    // Best effort.
+                }
+            });
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void backfillPrimaryClipOnOpen(Context context, ClipboardManager cm) {
+        if (context == null || cm == null || !U32HubSyncClient.isConfigured(context)) {
+            return;
+        }
+        try {
+            ClipData clipData = currentClipboardData(cm);
+            if (clipData == null
+                    || isWebClipboardEcho(clipData)
+                    || U32HubSyncClient.shouldSkipClip(context, clipData)) {
+                return;
+            }
+            long clipTs = resolveClipTimestamp(clipData);
+            Uri imageUri = extractImageClipUri(context, clipData);
+            if (imageUri != null) {
+                String marker = imageUri.toString() + ":" + clipTs;
+                if (marker.equals(lastBackfillMarker)) {
+                    return;
+                }
+                lastBackfillMarker = marker;
+                pushImageUriToHubIfValid(context, imageUri, resolveImageClipMimeType(context, clipData, imageUri));
+                return;
+            }
+            CharSequence text = currentClipboardText(context, clipData);
+            if (text == null) {
+                return;
+            }
+            String normalizedText = text.toString();
+            if (normalizedText.isEmpty()) {
+                return;
+            }
+            String sha = sha256Hex(normalizedText);
+            String marker = sha + ":" + clipTs;
+            if (marker.equals(lastBackfillMarker) || sha.equals(U32HubSyncClient.getLastSyncedSha())) {
+                lastBackfillMarker = marker;
+                return;
+            }
+            lastBackfillMarker = marker;
+            U32HubSyncClient.pushTextAsync(context, normalizedText);
+        } catch (Throwable ignored) {
+            // Best effort.
+        }
+    }
+
+    private static long resolveClipTimestamp(ClipData clipData) {
+        if (clipData == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return 0L;
+        }
+        try {
+            ClipDescription desc = clipData.getDescription();
+            return desc != null ? desc.getTimestamp() : 0L;
+        } catch (Throwable ignored) {
+            return 0L;
         }
     }
 
@@ -68,16 +208,24 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null) {
                 return;
             }
+            Context appCtx = context.getApplicationContext() != null
+                    ? context.getApplicationContext()
+                    : context;
             String uriString = values.getAsString("uri");
-            if (uriString == null || uriString.isBlank()
-                    || uriString.contains(SELF_INCOMING_URI_SEGMENT)) {
+            if (uriString != null && uriString.contains(SELF_INCOMING_URI_SEGMENT)) {
                 return;
             }
+            Integer sensitiveVal = values.getAsInteger("sensitive");
+            boolean isSensitive = sensitiveVal != null && sensitiveVal != 0;
             String text = values.getAsString("text");
             if (text != null && !text.isEmpty()) {
-                Context appCtx = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-                U32HubSyncClient.pushTextAsync(appCtx, text);
-                U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
+                if (!isSensitive || U32HubSyncClient.isSensitiveSyncAllowed(appCtx)) {
+                    U32HubSyncClient.pushTextAsync(appCtx, text);
+                    U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
+                }
+                return;
+            }
+            if (uriString == null || uriString.isBlank()) {
                 return;
             }
             Long timestamp = values.getAsLong("timestamp");
@@ -147,17 +295,16 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
             Uri imageUri = extractImageClipUri(context, clipData);
             if (imageUri != null) {
+                lastBackfillMarker = imageUri.toString() + ":" + resolveClipTimestamp(clipData);
                 String declaredMime = resolveImageClipMimeType(context, clipData, imageUri);
-                byte[] imgBytes = readUriBytesBounded(context, imageUri, WebClipboardMediaStore.MAX_IMAGE_BYTES);
-                if (imgBytes != null && imgBytes.length > 0) {
-                    String mime = WebClipboardMediaStore.detectMimeType(imgBytes, declaredMime);
-                    if (mime != null) {
-                        U32HubSyncClient.pushImageAsync(context, imgBytes, mime, imageUri.getLastPathSegment());
-                    }
+                ResolvedImagePayload payload = readAndDetectImagePayload(context, imageUri, declaredMime);
+                if (payload == null) {
+                    return;
                 }
+                U32HubSyncClient.pushImageAsync(context, payload.bytes, payload.mime, payload.fileName);
                 RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
                 if (runtimeLookup.config != null && isExpectedPortalWithRetry(runtimeLookup.config)) {
-                    dispatchImageUriWithConfig(context, imageUri, declaredMime, runtimeLookup.config);
+                    dispatchImagePayloadWithConfig(payload, runtimeLookup.config);
                 }
                 return;
             }
@@ -170,6 +317,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
 
+            lastBackfillMarker = sha256Hex(normalizedText) + ":" + resolveClipTimestamp(clipData);
             U32HubSyncClient.pushTextAsync(context, normalizedText);
 
             RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
@@ -201,11 +349,10 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null || uriString == null || uriString.isBlank()) {
                 return;
             }
+            boolean hubConfigured = U32HubSyncClient.isConfigured(context);
             RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-            if (runtimeLookup.config == null) {
-                return;
-            }
-            if (!isExpectedPortalWithRetry(runtimeLookup.config)) {
+            boolean portalConfigured = runtimeLookup.config != null;
+            if (!hubConfigured && !portalConfigured) {
                 return;
             }
             Uri uri;
@@ -223,41 +370,63 @@ public final class GboardWebClipboardCaptureBootstrap {
             } catch (Throwable ignored) {
                 // Fall back to magic-byte sniffing.
             }
-            dispatchImageUriWithConfig(context, uri, declaredMime, runtimeLookup.config);
+            ResolvedImagePayload payload = readAndDetectImagePayload(context, uri, declaredMime);
+            if (payload == null) {
+                return;
+            }
+            if (hubConfigured) {
+                U32HubSyncClient.pushImageAsync(context, payload.bytes, payload.mime, payload.fileName);
+            }
+            if (portalConfigured && isExpectedPortalWithRetry(runtimeLookup.config)) {
+                dispatchImagePayloadWithConfig(payload, runtimeLookup.config);
+            }
         } catch (Throwable ignored) {
             // Best effort.
         }
     }
 
-    private static void dispatchImageUriWithConfig(Context context, Uri uri, String declaredMime,
-            RuntimeConfig config) {
-        if (context == null || uri == null || config == null) {
-            return;
+    private static void pushImageUriToHubIfValid(Context context, Uri uri, String declaredMime) {
+        ResolvedImagePayload payload = readAndDetectImagePayload(context, uri, declaredMime);
+        if (payload != null) {
+            U32HubSyncClient.pushImageAsync(context, payload.bytes, payload.mime, payload.fileName);
+        }
+    }
+
+    private static ResolvedImagePayload readAndDetectImagePayload(
+            Context context, Uri uri, String declaredMime) {
+        if (context == null || uri == null) {
+            return null;
         }
         byte[] imageBytes = readUriBytesBounded(
                 context,
                 uri,
                 WebClipboardMediaStore.MAX_IMAGE_BYTES);
         if (imageBytes == null || imageBytes.length == 0) {
-            return;
+            return null;
         }
         String resolvedMime = WebClipboardMediaStore.detectMimeType(imageBytes, declaredMime);
         if (resolvedMime == null) {
+            return null;
+        }
+        return new ResolvedImagePayload(imageBytes, resolvedMime, uri.getLastPathSegment());
+    }
+
+    private static void dispatchImagePayloadWithConfig(
+            ResolvedImagePayload payload, RuntimeConfig config) {
+        if (payload == null || config == null) {
             return;
         }
-        U32HubSyncClient.pushImageAsync(context, imageBytes, resolvedMime, uri.getLastPathSegment());
-        String hash = WebClipboardMediaStore.sha256Hex(imageBytes);
+        String hash = WebClipboardMediaStore.sha256Hex(payload.bytes);
         long now = SystemClock.elapsedRealtime();
         if (hash.equals(lastDispatchedHash)
                 && now - lastDispatchedElapsedMs <= IMAGE_DUPLICATE_SUPPRESSION_WINDOW_MS) {
             return;
         }
-        String fileName = uri.getLastPathSegment();
         try {
             boolean accepted = ClipboardSyncLoopbackIngressClient.submitPhoneClipboardImage(
-                    imageBytes,
-                    resolvedMime,
-                    fileName,
+                    payload.bytes,
+                    payload.mime,
+                    payload.fileName,
                     config.port,
                     config.loopbackIngressToken);
             if (accepted) {
@@ -266,6 +435,18 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
         } catch (Throwable ignored) {
             // Best effort.
+        }
+    }
+
+    private static final class ResolvedImagePayload {
+        final byte[] bytes;
+        final String mime;
+        final String fileName;
+
+        ResolvedImagePayload(byte[] bytes, String mime, String fileName) {
+            this.bytes = bytes;
+            this.mime = mime;
+            this.fileName = fileName;
         }
     }
 
