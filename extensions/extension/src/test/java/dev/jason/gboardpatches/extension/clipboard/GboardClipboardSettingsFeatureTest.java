@@ -101,66 +101,20 @@ public final class GboardClipboardSettingsFeatureTest {
     }
 
     @Test
-    public void webClipboardSubpageUsesMorpheSectionsAndConnectedClientsNavigation() {
+    public void u32HubSyncReplacesLegacyWebClipboardLayoutCleanly() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         CapturingHost host = new CapturingHost(preferences);
 
-        GboardPatchesSettingsContract.Screen screen =
-                new GboardClipboardSettingsFeature()
-                        .getWebClipboardFeature()
-                        .buildScreen(host);
-
-        List<GboardPatchesSettingsContract.Section> sections = screen.getSections();
-        Assert.assertEquals(
-                Arrays.asList("General", "Security", "Network", "Connected clients"),
-                sectionTitles(sections));
-        Assert.assertEquals("ToggleRow", sections.get(0).getItems().get(0).getClass().getSimpleName());
-        Assert.assertEquals("SelectorRow", findRow(screen, "Pairing code").getClass().getSimpleName());
-        Assert.assertEquals(
-                "NavigationRow",
-                sections.get(3).getItems().get(0).getClass().getSimpleName());
-    }
-
-    @Test
-    public void connectedClientsEmptyStateUsesStatusBlockInsteadOfInlineInfoRow() {
-        InMemorySharedPreferences preferences = new InMemorySharedPreferences();
-        WebClipboardPreferences.ensureDefaults(preferences);
-        CapturingHost host = new CapturingHost(preferences);
-
-        GboardPatchesSettingsContract.Screen webClipboardScreen =
-                new GboardClipboardSettingsFeature()
-                        .getWebClipboardFeature()
-                        .buildScreen(host);
-
-        invokeAction(findRow(webClipboardScreen, "Connected clients"));
-
-        Assert.assertNotNull(host.openedFeature);
-        GboardPatchesSettingsContract.Screen clientsScreen =
-                host.openedFeature.buildScreen(host);
-        Assert.assertEquals(1, clientsScreen.getStatusBlocks().size());
-        Assert.assertEquals("Connected clients: 0", clientsScreen.getStatusBlocks().get(0).getTitle());
-        Assert.assertEquals(0, clientsScreen.getSections().size());
-    }
-
-    @Test
-    public void u32HubSyncSubpageExposesConfigAndToggleState() {
-        InMemorySharedPreferences preferences = new InMemorySharedPreferences();
-        WebClipboardPreferences.ensureDefaults(preferences);
-        CapturingHost host = new CapturingHost(preferences);
-
-        GboardPatchesSettingsContract.Screen webClipboardScreen =
-                new GboardClipboardSettingsFeature()
-                        .getWebClipboardFeature()
-                        .buildScreen(host);
-
-        invokeAction(findRow(webClipboardScreen, "u32.top Hub Sync"));
-
-        Assert.assertNotNull(host.openedFeature);
         GboardPatchesSettingsContract.Screen hubScreen =
-                host.openedFeature.buildScreen(host);
-        Assert.assertEquals(1, hubScreen.getSections().size());
-        Assert.assertEquals("u32.top Hub Sync", hubScreen.getSections().get(0).getTitle());
+                new GboardClipboardSettingsFeature()
+                        .getWebClipboardFeature()
+                        .buildScreen(host);
+
+        List<GboardPatchesSettingsContract.Section> sections = hubScreen.getSections();
+        Assert.assertEquals(
+                Arrays.asList("u32.top Hub Sync", "Connection & Identity", "Privacy"),
+                sectionTitles(sections));
         GboardPatchesSettingsContract.ToggleRow enableRow =
                 (GboardPatchesSettingsContract.ToggleRow) findRow(hubScreen, "Enable u32.top Hub Sync");
         Assert.assertFalse(enableRow.isChecked());
@@ -172,6 +126,9 @@ public final class GboardClipboardSettingsFeatureTest {
         Assert.assertEquals(
                 "CommandRow",
                 findRow(hubScreen, "Sync Now").getClass().getSimpleName());
+        Assert.assertEquals(
+                "ToggleRow",
+                findRow(hubScreen, "Sync Sensitive Clips").getClass().getSimpleName());
     }
 
     private static List<String> sectionTitles(List<GboardPatchesSettingsContract.Section> sections) {

@@ -83,7 +83,7 @@ public final class ClipboardSyncService extends Service {
     private final ExecutorService clipboardPublishExecutor = Executors.newSingleThreadExecutor();
 
     public static void startOrUpdate(Context context) {
-        if (context == null || !WebClipboardLocalNetworkPermission.isGranted(context)) {
+        if (context == null) {
             return;
         }
         Context appContext = context.getApplicationContext() != null
@@ -176,15 +176,14 @@ public final class ClipboardSyncService extends Service {
             Log.i(TAG, LOG_PREFIX + " service onCreate");
             ensureNotificationChannel();
             try {
-                startForeground("Starting Web Clipboard");
+                startForeground("Connecting to u32.top/clip");
             } catch (RuntimeException failure) {
                 Log.w(TAG, LOG_PREFIX + " foreground start refused; stopping", failure);
                 foregroundRefused = true;
                 stopSelf();
                 return;
             }
-            U32HubSyncClient.stopSse();
-        WebClipboardTileController.markRuntimeActive(this, false);
+            WebClipboardTileController.markRuntimeActive(this, false);
             registerClipboardListener();
             refreshWebPortal();
         } catch (Throwable throwable) {
@@ -257,6 +256,8 @@ public final class ClipboardSyncService extends Service {
             }
             unregisterClipboardListener();
             clipboardPublishExecutor.shutdownNow();
+            U32HubSyncClient.stopSse();
+            WebClipboardTileController.markRuntimeActive(this, false);
             stopWebPortal();
             WebClipboardTileController.requestTileRefresh(this);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -278,50 +279,22 @@ public final class ClipboardSyncService extends Service {
 
     private void refreshWebPortal() {
         SharedPreferences preferences = WebClipboardPreferences.preferences(this);
-        boolean enabled = WebClipboardPreferences.isEnabled(preferences);
-        int desiredPort = WebClipboardPreferences.getPort(preferences);
-        boolean pairingRequired = WebClipboardPreferences.isPairingRequired(preferences);
-        String pairingCode = WebClipboardPreferences.getPairingCode(preferences);
-        String loopbackIngressToken = WebClipboardPreferences.getLoopbackIngressToken(preferences);
-        boolean needsRestart = webPortal == null
-                || currentPortalPort != desiredPort
-                || currentPairingRequired != pairingRequired
-                || !currentPairingCode.equals(pairingCode)
-                || !currentLoopbackIngressToken.equals(loopbackIngressToken);
-        Log.i(TAG, LOG_PREFIX + " refresh portal"
-                + " enabled=" + enabled
-                + ", desiredPort=" + desiredPort
-                + ", pairingRequired=" + pairingRequired
-                + ", pairingCode=" + summarizePairingCode(pairingCode)
-                + ", loopbackToken=" + summarizeLoopbackToken(loopbackIngressToken)
-                + ", currentPortal=" + describePortal(webPortal)
-                + ", currentPort=" + currentPortalPort
-                + ", currentPairingRequired=" + currentPairingRequired
-                + ", currentPairingCode=" + summarizePairingCode(currentPairingCode)
-                + ", currentLoopbackToken=" + summarizeLoopbackToken(currentLoopbackIngressToken)
-                + ", needsRestart=" + needsRestart);
-        if (!WebClipboardLocalNetworkPermission.isGranted(this)) {
-            stopWebPortal();
-            WebClipboardTileController.markRuntimeActive(this,false);
-            stopSelf();return;
-        }
-        if (!enabled) {
-            Log.i(TAG, LOG_PREFIX + " refresh portal stopping because feature disabled");
-            stopWebPortal();
+        boolean serviceEnabled = WebClipboardPreferences.isEnabled(preferences);
+        boolean hubReady = U32HubSyncClient.isConfigured(this);
+        stopWebPortal();
+        if (!serviceEnabled || !hubReady) {
+            Log.i(TAG, LOG_PREFIX + " hub SSE service stopping"
+                    + " serviceEnabled=" + serviceEnabled
+                    + ", hubReady=" + hubReady);
+            U32HubSyncClient.stopSse();
+            WebClipboardTileController.markRuntimeActive(this, false);
             stopSelf();
             return;
         }
-        if (needsRestart) {
-            Log.i(TAG, LOG_PREFIX + " refresh portal restarting current=" + describePortal(webPortal));
-            stopWebPortal();
-            if (!startWebPortal(desiredPort, pairingRequired, pairingCode, loopbackIngressToken)) {
-                return;
-            }
-        } else {
-            WebClipboardTileController.markRuntimeActive(this, true);
-            U32HubSyncClient.startSseIfEnabled(this);
-        }
-        updateNotification("Open " + firstUrl(desiredPort));
+        WebClipboardTileController.markRuntimeActive(this, true);
+        U32HubSyncClient.startSseIfEnabled(this);
+        U32HubSyncClient.pullSinceIfNeededAsync(this, false);
+        updateNotification("Syncing live with " + WebClipboardPreferences.getHubUrl(preferences));
         WebClipboardTileController.requestTileRefresh(this);
     }
 
@@ -418,17 +391,18 @@ public final class ClipboardSyncService extends Service {
                 Uri imageUri = extractImageClipUri(clipData);
                 if (imageUri != null) {
                     String mimeType = resolveImageClipMimeType(clipData, imageUri);
-                    Log.i(TAG, LOG_PREFIX + " service clipboard listener fired image"
-                            + ", portal=" + describePortal(webPortal));
-                    publishClipboardImageUriToPortal(imageUri, mimeType);
+                    byte[] bytes = readUriBytesBounded(imageUri, WebClipboardMediaStore.MAX_IMAGE_BYTES);
+                    if (bytes != null && bytes.length > 0) {
+                        String detected = WebClipboardMediaStore.detectMimeType(bytes, mimeType);
+                        if (detected != null) {
+                            U32HubSyncClient.pushImageAsync(this, bytes, detected, imageUri.getLastPathSegment());
+                        }
+                    }
                     return;
                 }
                 CharSequence currentText = currentClipboardText(clipboardManager);
-                if (currentText != null) {
-                    Log.i(TAG, LOG_PREFIX + " service clipboard listener fired"
-                            + " len=" + currentText.length()
-                            + ", portal=" + describePortal(webPortal));
-                    publishClipboardToPortalIfNotWebEcho(currentText.toString());
+                if (currentText != null && currentText.length() > 0) {
+                    U32HubSyncClient.pushTextAsync(this, currentText.toString());
                 }
             } catch (Throwable throwable) {
                 Log.w(TAG, LOG_PREFIX + " clipboard listener callback failed", throwable);

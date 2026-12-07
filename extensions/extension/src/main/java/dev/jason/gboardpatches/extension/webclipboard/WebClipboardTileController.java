@@ -50,7 +50,6 @@ public final class WebClipboardTileController {
         if (context == null) {
             return enabled;
         }
-        if (enabled && !WebClipboardLocalNetworkPermission.isGranted(context)) return false;
         try {
             Context appContext = context.getApplicationContext() != null
                     ? context.getApplicationContext()
@@ -59,13 +58,18 @@ public final class WebClipboardTileController {
             setEnabled(preferences, enabled);
             setRuntimeActive(preferences, false);
             if (enabled) {
+                if (!WebClipboardPreferences.isHubEnabled(preferences)) {
+                    WebClipboardPreferences.setHubEnabled(preferences, true);
+                }
                 ClipboardSyncService.startOrUpdate(appContext);
+                U32HubSyncClient.startSseIfEnabled(appContext);
             } else {
+                U32HubSyncClient.stopSse();
                 ClipboardSyncService.requestStop(appContext);
             }
             requestTileRefresh(appContext);
         } catch (Throwable throwable) {
-            Log.w(TAG, "Failed to apply Web Clipboard enabled state", throwable);
+            Log.w(TAG, "Failed to apply u32.top Sync service enabled state", throwable);
         }
         return enabled;
     }

@@ -303,6 +303,10 @@ public final class U32HubSyncClient {
         }
     }
 
+    public static boolean isSseRunning() {
+        return SSE_RUNNING.get();
+    }
+
     public static synchronized void startSseIfEnabled(Context context) {
         if (context == null) {
             return;

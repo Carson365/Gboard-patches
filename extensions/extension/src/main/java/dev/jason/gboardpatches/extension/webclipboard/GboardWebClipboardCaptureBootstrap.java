@@ -64,6 +64,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             ensureClipboardListenerInstalled(context);
+            U32HubSyncClient.startSseIfEnabled(context);
             U32HubSyncClient.pullSinceIfNeededAsync(context, false);
             if (receiver instanceof InputMethodService imeService) {
                 attachForegroundSyncObserver(imeService, context);
@@ -128,6 +129,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                     if (isVisible && !wasVisible[0]) {
                         wasVisible[0] = true;
                         ClipboardManager cm = appContext.getSystemService(ClipboardManager.class);
+                        U32HubSyncClient.startSseIfEnabled(appContext);
                         U32HubSyncClient.syncOnKeyboardOpenAsync(
                                 appContext, () -> backfillPrimaryClipOnOpen(appContext, cm));
                     } else if (!isVisible) {
@@ -302,10 +304,6 @@ public final class GboardWebClipboardCaptureBootstrap {
                     return;
                 }
                 U32HubSyncClient.pushImageAsync(context, payload.bytes, payload.mime, payload.fileName);
-                RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-                if (runtimeLookup.config != null && isExpectedPortalWithRetry(runtimeLookup.config)) {
-                    dispatchImagePayloadWithConfig(payload, runtimeLookup.config);
-                }
                 return;
             }
             CharSequence text = currentClipboardText(context, clipData);
@@ -319,26 +317,6 @@ public final class GboardWebClipboardCaptureBootstrap {
 
             lastBackfillMarker = sha256Hex(normalizedText) + ":" + resolveClipTimestamp(clipData);
             U32HubSyncClient.pushTextAsync(context, normalizedText);
-
-            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-            if (runtimeLookup.config == null || !isExpectedPortalWithRetry(runtimeLookup.config)) {
-                return;
-            }
-            String hash = sha256Hex(normalizedText);
-            long now = SystemClock.elapsedRealtime();
-            if (hash.equals(lastDispatchedHash)
-                    && now - lastDispatchedElapsedMs <= DUPLICATE_SUPPRESSION_WINDOW_MS) {
-                return;
-            }
-
-            boolean accepted = ClipboardSyncLoopbackIngressClient.submitPhoneClipboard(
-                    normalizedText,
-                    runtimeLookup.config.port,
-                    runtimeLookup.config.loopbackIngressToken);
-            if (accepted) {
-                lastDispatchedHash = hash;
-                lastDispatchedElapsedMs = SystemClock.elapsedRealtime();
-            }
         } catch (Throwable ignored) {
             // Best effort.
         }
@@ -349,10 +327,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null || uriString == null || uriString.isBlank()) {
                 return;
             }
-            boolean hubConfigured = U32HubSyncClient.isConfigured(context);
-            RuntimeLookup runtimeLookup = webClipboardRuntimeConfig(context);
-            boolean portalConfigured = runtimeLookup.config != null;
-            if (!hubConfigured && !portalConfigured) {
+            if (!U32HubSyncClient.isConfigured(context)) {
                 return;
             }
             Uri uri;
@@ -371,14 +346,8 @@ public final class GboardWebClipboardCaptureBootstrap {
                 // Fall back to magic-byte sniffing.
             }
             ResolvedImagePayload payload = readAndDetectImagePayload(context, uri, declaredMime);
-            if (payload == null) {
-                return;
-            }
-            if (hubConfigured) {
+            if (payload != null) {
                 U32HubSyncClient.pushImageAsync(context, payload.bytes, payload.mime, payload.fileName);
-            }
-            if (portalConfigured && isExpectedPortalWithRetry(runtimeLookup.config)) {
-                dispatchImagePayloadWithConfig(payload, runtimeLookup.config);
             }
         } catch (Throwable ignored) {
             // Best effort.

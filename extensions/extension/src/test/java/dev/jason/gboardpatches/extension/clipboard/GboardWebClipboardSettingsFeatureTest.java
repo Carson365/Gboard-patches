@@ -27,11 +27,11 @@ public final class GboardWebClipboardSettingsFeatureTest {
         GboardPatchesSettingsContract.Screen screen =
                 new GboardWebClipboardSettingsFeature().buildScreen(host);
 
-        GboardPatchesSettingsContract.SelectorRow portRow =
-                findSelectorRow(screen, "Web server port");
+        GboardPatchesSettingsContract.SelectorRow hubUrlRow =
+                findSelectorRow(screen, "Hub URL");
 
-        Assert.assertTrue("port row should remain editable when feature is off",
-                portRow.isEnabled());
+        Assert.assertTrue("Hub URL row should remain editable when feature is off",
+                hubUrlRow.isEnabled());
     }
 
     @Test
