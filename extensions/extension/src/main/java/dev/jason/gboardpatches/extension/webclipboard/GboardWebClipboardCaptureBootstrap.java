@@ -4,11 +4,8 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.ContentProvider;
-import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
-import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
 import android.content.SharedPreferences;
 import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
@@ -22,16 +19,11 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -51,16 +43,6 @@ public final class GboardWebClipboardCaptureBootstrap {
                 thread.setDaemon(true);
                 return thread;
             });
-    /** Recent clip id→text so delete/update can resolve text without re-querying the provider. */
-    private static final Map<Long, String> CLIP_TEXT_BY_ID = new ConcurrentHashMap<>();
-    /**
-     * Clip ids already captured by {@link #beforeClipboardClipsDeleted} so the provider delete
-     * hook does not double-push hub deletes for the same UI action.
-     */
-    private static final Map<Long, Long> DELETE_CAPTURED_IDS = new ConcurrentHashMap<>();
-    private static final long DELETE_CAPTURED_TTL_MS = 5_000L;
-    private static final String GBOARD_CLIPBOARD_DB = "gboard_clipboard.db";
-
     private static volatile Context installedContext;
     private static volatile ClipboardManager installedClipboardManager;
     private static volatile ClipboardManager.OnPrimaryClipChangedListener installedListener;
@@ -81,6 +63,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             ensureClipboardListenerInstalled(context);
+            GboardClipboardSnapshotReconciler.ensureInstalled(context);
             U32HubSyncClient.startSseIfEnabled(context);
             U32HubSyncClient.pullSinceIfNeededAsync(context, false);
             if (receiver instanceof InputMethodService imeService) {
@@ -147,10 +130,12 @@ public final class GboardWebClipboardCaptureBootstrap {
                         wasVisible[0] = true;
                         ClipboardManager cm = appContext.getSystemService(ClipboardManager.class);
                         U32HubSyncClient.startSseIfEnabled(appContext);
+                        GboardClipboardSnapshotReconciler.onKeyboardVisible(appContext);
                         U32HubSyncClient.syncOnKeyboardOpenAsync(
                                 appContext, () -> backfillPrimaryClipOnOpen(appContext, cm));
                     } else if (!isVisible) {
                         wasVisible[0] = false;
+                        GboardClipboardSnapshotReconciler.onKeyboardHidden();
                     }
                 } catch (Throwable ignored) {
                     // Best effort.
@@ -239,20 +224,12 @@ public final class GboardWebClipboardCaptureBootstrap {
                 // Gboard entity chips (link/phone/etc.) — not independent clipboard history.
                 return;
             }
-            Integer sensitiveVal = values.getAsInteger("sensitive");
-            boolean isSensitive = sensitiveVal != null && sensitiveVal != 0;
             String text = values.getAsString("text");
-            rememberClipIdText(values.getAsLong("_id"), text);
+            // History-row outbound sync is owned by GboardClipboardSnapshotReconciler.
+            // Insert only wakes a post-mutation diff — do not capture/push text here.
             if (text != null && !text.isEmpty()) {
-                if (!isSensitive || U32HubSyncClient.isSensitiveSyncAllowed(appCtx)) {
-                    String replaced = U32HubSyncClient.consumePendingDeletedTextForEdit(text);
-                    if (replaced != null) {
-                        U32HubSyncClient.pushEditAsync(appCtx, replaced, text);
-                    } else {
-                        U32HubSyncClient.pushTextAsync(appCtx, text);
-                    }
-                    U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
-                }
+                GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "provider-insert");
+                U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
                 return;
             }
             if (uriString == null || uriString.isBlank()) {
@@ -273,6 +250,10 @@ public final class GboardWebClipboardCaptureBootstrap {
         }
     }
 
+    /**
+     * Wake-only: outbound edit sync is owned by {@link GboardClipboardSnapshotReconciler}.
+     * Do not resolve or push text from inside the provider update call stack.
+     */
     public static void beforeClipboardProviderUpdate(
             Object providerObj,
             Uri uri,
@@ -280,7 +261,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             String selection,
             String[] selectionArgs) {
         try {
-            if (!(providerObj instanceof ContentProvider provider) || values == null || uri == null) {
+            if (!(providerObj instanceof ContentProvider provider)) {
                 return;
             }
             Context context = provider.getContext();
@@ -290,90 +271,43 @@ public final class GboardWebClipboardCaptureBootstrap {
             Context appCtx = context.getApplicationContext() != null
                     ? context.getApplicationContext()
                     : context;
-            if (!U32HubSyncClient.isConfigured(appCtx)) {
-                return;
-            }
-            String newText = values.getAsString("text");
-            if (newText == null || newText.isEmpty()
-                    || U32HubSyncClient.shouldSuppressLocalUpdate(newText)) {
-                return;
-            }
-            Integer sensitiveVal = values.getAsInteger("sensitive");
-            boolean isSensitive = sensitiveVal != null && sensitiveVal != 0;
-            if (isSensitive && !U32HubSyncClient.isSensitiveSyncAllowed(appCtx)) {
-                return;
-            }
-            String oldText = queryExistingTextForUpdate(
-                    provider, appCtx, uri, selection, selectionArgs);
-            if (oldText == null || oldText.isEmpty()) {
-                return;
-            }
-            if (oldText.equals(newText)) {
-                return;
-            }
-            rememberClipIdText(resolveClipId(uri, selection, selectionArgs), newText);
-            U32HubSyncClient.pushEditAsync(appCtx, oldText, newText);
-            syncPrimaryClipboardIfMatchingOldText(appCtx, oldText, newText);
+            // Text-bearing updates wake the snapshot diff. Pin/reorder-only updates still wake;
+            // the reconciler no-ops when text is unchanged.
+            GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "provider-update");
         } catch (Throwable throwable) {
-            logWarn("Failed to capture clipboard provider update", throwable);
+            logWarn("Failed to wake clipboard snapshot after provider update", throwable);
         }
     }
 
     /**
-     * Official Gboard UI/prune delete path ({@code fqr.h(Context, List)}). Resolves clip text
-     * <em>before</em> {@code ContentResolver.delete} runs, so we are not stuck querying from
-     * inside {@code ContentProvider.delete}.
+     * Official Gboard UI/prune delete path ({@code fqr.h(Context, List)}). Wake-only — text for
+     * hub delete comes from the previous snapshot after the mutation commits.
      */
     public static void beforeClipboardClipsDeleted(Object contextObj, Object idsObj) {
         try {
-            if (!(contextObj instanceof Context context) || !(idsObj instanceof List<?> ids)) {
+            if (!(contextObj instanceof Context context)) {
                 return;
             }
             Context appCtx = context.getApplicationContext() != null
                     ? context.getApplicationContext()
                     : context;
-            if (!U32HubSyncClient.isConfigured(appCtx) || ids.isEmpty()) {
-                return;
-            }
-            List<String> texts = new ArrayList<>();
-            long now = SystemClock.elapsedRealtime();
-            for (Object rawId : ids) {
-                Long id = coerceClipId(rawId);
-                if (id == null) {
-                    continue;
-                }
-                String text = resolveTextByClipId(appCtx, id);
-                DELETE_CAPTURED_IDS.put(id, now);
-                CLIP_TEXT_BY_ID.remove(id);
-                if (text == null || text.isEmpty()
-                        || U32HubSyncClient.shouldSuppressLocalDelete(text)) {
-                    continue;
-                }
-                texts.add(text);
-            }
-            pruneDeleteCapturedIds(now);
-            if (texts.isEmpty()) {
-                return;
-            }
-            if (texts.size() == 1) {
-                U32HubSyncClient.scheduleDeleteIfNotEditedAsync(appCtx, texts.get(0));
-                return;
-            }
-            for (String text : texts) {
-                U32HubSyncClient.pushDeleteAsync(appCtx, text);
-            }
+            GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "fqr-h-delete");
         } catch (Throwable throwable) {
-            logWarn("Failed to capture clipboard clips deleted", throwable);
+            logWarn("Failed to wake clipboard snapshot after clips deleted", throwable);
         }
     }
 
+    /**
+     * Wake-only: outbound delete sync is owned by {@link GboardClipboardSnapshotReconciler}.
+     * Do not resolve text inside {@code ContentProvider.delete}.
+     */
     public static void beforeClipboardProviderDelete(
             Object providerObj,
             Uri uri,
             String selection,
             String[] selectionArgs) {
         try {
-            if (!(providerObj instanceof ContentProvider provider) || uri == null) {
+            if (!(providerObj instanceof ContentProvider provider)) {
                 return;
             }
             Context context = provider.getContext();
@@ -383,369 +317,15 @@ public final class GboardWebClipboardCaptureBootstrap {
             Context appCtx = context.getApplicationContext() != null
                     ? context.getApplicationContext()
                     : context;
-            if (!U32HubSyncClient.isConfigured(appCtx)) {
-                return;
-            }
-            Long deletedId = resolveClipId(uri, selection, selectionArgs);
-            if (deletedId != null && wasDeleteCaptured(deletedId)) {
-                CLIP_TEXT_BY_ID.remove(deletedId);
-                return;
-            }
-            List<String> texts = queryExistingTextsForDelete(
-                    provider, appCtx, uri, selection, selectionArgs);
-            if (texts.size() == 1) {
-                String only = texts.get(0);
-                if (only != null && !only.isEmpty()
-                        && !U32HubSyncClient.shouldSuppressLocalDelete(only)) {
-                    // May be a replace-edit; delay hub delete briefly for a related insert.
-                    U32HubSyncClient.scheduleDeleteIfNotEditedAsync(appCtx, only);
-                }
-                if (deletedId != null) {
-                    CLIP_TEXT_BY_ID.remove(deletedId);
-                }
-                return;
-            }
-            for (String text : texts) {
-                if (text == null || text.isEmpty()
-                        || U32HubSyncClient.shouldSuppressLocalDelete(text)) {
-                    continue;
-                }
-                U32HubSyncClient.pushDeleteAsync(appCtx, text);
-            }
-            if (deletedId != null) {
-                CLIP_TEXT_BY_ID.remove(deletedId);
-            }
+            GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "provider-delete");
         } catch (Throwable throwable) {
-            logWarn("Failed to capture clipboard provider delete", throwable);
+            logWarn("Failed to wake clipboard snapshot after provider delete", throwable);
         }
     }
 
-    private static String queryExistingTextForUpdate(
-            ContentProvider provider,
-            Context appCtx,
-            Uri uri,
-            String selection,
-            String[] selectionArgs) {
-        List<String> texts = queryExistingTexts(provider, appCtx, uri, selection, selectionArgs);
-        return texts.isEmpty() ? null : texts.get(0);
-    }
-
-    private static List<String> queryExistingTextsForDelete(
-            ContentProvider provider,
-            Context appCtx,
-            Uri uri,
-            String selection,
-            String[] selectionArgs) {
-        return queryExistingTexts(provider, appCtx, uri, selection, selectionArgs);
-    }
-
-    /** Clears the in-memory id→text cache (unit tests only). */
+    /** Clears in-memory outbound caches (unit tests only). */
     public static void clearClipTextCacheForTests() {
-        CLIP_TEXT_BY_ID.clear();
-        DELETE_CAPTURED_IDS.clear();
-    }
-
-    private static Long coerceClipId(Object rawId) {
-        if (rawId instanceof Long) {
-            return (Long) rawId;
-        }
-        if (rawId instanceof Number) {
-            return ((Number) rawId).longValue();
-        }
-        if (rawId instanceof String) {
-            try {
-                return Long.parseLong((String) rawId);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    private static boolean wasDeleteCaptured(long id) {
-        Long at = DELETE_CAPTURED_IDS.get(id);
-        if (at == null) {
-            return false;
-        }
-        long now = SystemClock.elapsedRealtime();
-        if (now - at > DELETE_CAPTURED_TTL_MS) {
-            DELETE_CAPTURED_IDS.remove(id);
-            return false;
-        }
-        return true;
-    }
-
-    private static void pruneDeleteCapturedIds(long now) {
-        for (Map.Entry<Long, Long> entry : DELETE_CAPTURED_IDS.entrySet()) {
-            if (now - entry.getValue() > DELETE_CAPTURED_TTL_MS) {
-                DELETE_CAPTURED_IDS.remove(entry.getKey());
-            }
-        }
-    }
-
-    private static String resolveTextByClipId(Context appCtx, long id) {
-        String cached = CLIP_TEXT_BY_ID.get(id);
-        if (cached != null && !cached.isEmpty()) {
-            return cached;
-        }
-        Uri collectionUri = clipboardCollectionUri(appCtx);
-        try (Cursor cursor = appCtx.getContentResolver().query(
-                collectionUri,
-                new String[]{"text"},
-                "_id = ?",
-                new String[]{Long.toString(id)},
-                null)) {
-            if (cursor != null && cursor.moveToFirst()) {
-                int idx = cursor.getColumnIndex("text");
-                if (idx >= 0) {
-                    String value = cursor.getString(idx);
-                    if (value != null && !value.isEmpty()) {
-                        rememberClipIdText(id, value);
-                        return value;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-            // Fall through to SQLite.
-        }
-        List<String> fromDb = new ArrayList<>();
-        collectTextsFromClipboardDb(
-                appCtx, fromDb, "_id = ?", new String[]{Long.toString(id)});
-        if (!fromDb.isEmpty()) {
-            rememberClipIdText(id, fromDb.get(0));
-            return fromDb.get(0);
-        }
-        return null;
-    }
-
-    private static List<String> queryExistingTexts(
-            ContentProvider provider,
-            Context appCtx,
-            Uri uri,
-            String selection,
-            String[] selectionArgs) {
-        List<String> texts = new ArrayList<>();
-        try {
-            Long rowIdFromUri = parseRowIdFromUri(uri);
-            Long rowIdFromSelection = parseRowIdFromSelection(selection, selectionArgs);
-            Long cacheId = rowIdFromUri != null ? rowIdFromUri : rowIdFromSelection;
-            if (cacheId != null) {
-                String cached = CLIP_TEXT_BY_ID.get(cacheId);
-                if (cached != null && !cached.isEmpty()) {
-                    texts.add(cached);
-                    return texts;
-                }
-            }
-
-            Uri collectionUri = clipboardCollectionUri(appCtx);
-
-            // Prefer the row URI when present; never concatenate selection onto "_id = N".
-            // Prefer readonly SQLite before in-provider query — ContentResolver.query from inside
-            // a provider method can deadlock, and provider.query is often empty mid-mutation.
-            if (rowIdFromUri != null) {
-                collectTextsFromClipboardDb(
-                        appCtx, texts, "_id = ?", new String[]{Long.toString(rowIdFromUri)});
-                if (!texts.isEmpty()) {
-                    rememberClipIdText(rowIdFromUri, texts.get(0));
-                    return texts;
-                }
-                collectTexts(texts, queryProvider(
-                        provider, uri, new String[]{"text"}, null, null));
-                if (!texts.isEmpty()) {
-                    rememberClipIdText(rowIdFromUri, texts.get(0));
-                    return texts;
-                }
-                collectTexts(texts, queryProvider(
-                        provider,
-                        collectionUri,
-                        new String[]{"text"},
-                        "_id = ?",
-                        new String[]{Long.toString(rowIdFromUri)}));
-                if (!texts.isEmpty()) {
-                    rememberClipIdText(rowIdFromUri, texts.get(0));
-                }
-                return texts;
-            }
-
-            // Official Gboard delete: collection URI + "_id = ?" (no row id in the URI).
-            if (selection != null && selectionArgs != null && selectionArgs.length > 0) {
-                Uri queryUri = uri.getPath() != null && uri.getPath().contains("clips")
-                        ? uri
-                        : collectionUri;
-                collectTexts(texts, queryProvider(
-                        provider, queryUri, new String[]{"text"}, selection, selectionArgs));
-                if (texts.isEmpty() && queryUri != collectionUri) {
-                    collectTexts(texts, queryProvider(
-                            provider,
-                            collectionUri,
-                            new String[]{"text"},
-                            selection,
-                            selectionArgs));
-                }
-                if (texts.isEmpty()) {
-                    collectTextsFromClipboardDb(appCtx, texts, selection, selectionArgs);
-                }
-                if (!texts.isEmpty() && rowIdFromSelection != null) {
-                    rememberClipIdText(rowIdFromSelection, texts.get(0));
-                }
-                return texts;
-            }
-
-            Uri queryUri = uri.getPath() != null && uri.getPath().contains("clips")
-                    ? uri
-                    : collectionUri;
-            collectTexts(texts, queryProvider(
-                    provider, queryUri, new String[]{"text"}, null, null));
-        } catch (Throwable ignored) {
-            // Best effort.
-        }
-        return texts;
-    }
-
-    private static Uri clipboardCollectionUri(Context appCtx) {
-        return new Uri.Builder()
-                .scheme("content")
-                .authority(appCtx.getPackageName() + ".clipboard_content")
-                .path("clips")
-                .build();
-    }
-
-    private static Cursor queryProvider(
-            ContentProvider provider,
-            Uri uri,
-            String[] projection,
-            String selection,
-            String[] selectionArgs) {
-        try {
-            return provider.query(uri, projection, selection, selectionArgs, null);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static void collectTextsFromClipboardDb(
-            Context appCtx,
-            List<String> texts,
-            String selection,
-            String[] selectionArgs) {
-        if (appCtx == null || texts == null) {
-            return;
-        }
-        File dbFile;
-        try {
-            dbFile = appCtx.getDatabasePath(GBOARD_CLIPBOARD_DB);
-        } catch (Throwable ignored) {
-            return;
-        }
-        if (dbFile == null || !dbFile.exists()) {
-            return;
-        }
-        SQLiteDatabase db = null;
-        try {
-            db = SQLiteDatabase.openDatabase(
-                    dbFile.getAbsolutePath(),
-                    null,
-                    SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS);
-            try (Cursor cursor = db.query(
-                    "clips",
-                    new String[]{"text"},
-                    selection,
-                    selectionArgs,
-                    null,
-                    null,
-                    null)) {
-                collectTexts(texts, cursor);
-            }
-        } catch (Throwable ignored) {
-            // Best effort — stock schema/path may differ on exotic forks.
-        } finally {
-            if (db != null) {
-                try {
-                    db.close();
-                } catch (Throwable ignored) {
-                    // Best effort.
-                }
-            }
-        }
-    }
-
-    private static void rememberClipIdText(Long id, String text) {
-        if (id == null || id < 0L || text == null || text.isEmpty()) {
-            return;
-        }
-        CLIP_TEXT_BY_ID.put(id, text);
-    }
-
-    private static Long resolveClipId(Uri uri, String selection, String[] selectionArgs) {
-        Long fromUri = parseRowIdFromUri(uri);
-        return fromUri != null ? fromUri : parseRowIdFromSelection(selection, selectionArgs);
-    }
-
-    private static Long parseRowIdFromUri(Uri uri) {
-        if (uri == null) {
-            return null;
-        }
-        try {
-            long rowId = ContentUris.parseId(uri);
-            return rowId >= 0L ? rowId : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Long parseRowIdFromSelection(String selection, String[] selectionArgs) {
-        if (selection == null
-                || selectionArgs == null
-                || selectionArgs.length != 1
-                || !selection.replace(" ", "").toLowerCase(Locale.US).contains("_id=?")) {
-            return null;
-        }
-        try {
-            return Long.parseLong(selectionArgs[0]);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static void collectTexts(List<String> texts, Cursor cursor) {
-        if (cursor == null) {
-            return;
-        }
-        try (Cursor owned = cursor) {
-            int idx = owned.getColumnIndex("text");
-            if (idx < 0) {
-                return;
-            }
-            while (owned.moveToNext()) {
-                String value = owned.getString(idx);
-                if (value != null && !value.isEmpty()) {
-                    texts.add(value);
-                }
-            }
-        } catch (Throwable ignored) {
-            // Best effort.
-        }
-    }
-
-    private static void syncPrimaryClipboardIfMatchingOldText(
-            Context appCtx, String oldText, String newText) {
-        new Handler(Looper.getMainLooper()).post(() -> {
-            try {
-                ClipboardManager cm = appCtx.getSystemService(ClipboardManager.class);
-                if (cm == null) {
-                    return;
-                }
-                ClipData clipData = currentClipboardData(cm);
-                CharSequence cur = currentClipboardText(appCtx, clipData);
-                if (cur != null && oldText.equals(cur.toString())) {
-                    U32HubSyncClient.markPrimaryClipUpdate(newText);
-                    cm.setPrimaryClip(ClipData.newPlainText(
-                            ClipboardSyncIngressContract.WEB_CLIPBOARD_LABEL, newText));
-                }
-            } catch (Throwable ignored) {
-                // Best effort.
-            }
-        });
+        GboardClipboardSnapshotReconciler.clearForTests();
     }
 
     private static void ensureClipboardListenerInstalled(Context context) {
