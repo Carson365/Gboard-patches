@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-08T17:32:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.10)\n\nBuilds on `v4.7.0-u32.9` with a new Gboard→hub outbound architecture:\n\n* **Snapshot/diff sync**: Keeps an id→text map of Gboard clipboard history; mutation hooks only wake a debounced reconciler.\n* **No mid-delete text capture**: Deleted/edited text comes from the previous snapshot after the mutation commits (ContentProvider/`fqr.h` paths no longer resolve text on the call stack).\n* **Backup wakes**: ContentObserver on clips URI + keyboard-open wake + short poll while IME visible.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.10/patches-4.7.0-u32.10.mpp",
+  "created_at": "2026-12-08T22:29:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.11)\n\nBuilds on `v4.7.0-u32.10` with Refined Option B keyboard-scoped SSE sync, zero-delay hooks, and live drawer refresh:\n\n* **Single-SSE open & replay coalescing**: Keyboard open connects directly to `/clip/api/events?since=<cursor>&compact=1` (with `Last-Event-ID`), coalesces `replay_count > 0` batches so older non-edit clips insert into history and `setPrimaryClip` runs once for the newest replayed non-edit clip.\n* **7s hide grace period**: `onWindowHidden` delays closing SSE by 7s so rapid keyboard reopens reuse the warm stream with zero HTTP requests.\n* **Zero-delay `before`+`after` hooks & RAM snapshot**: Removes artificial debounce/poll delays, updates edits/deletes in-place + refreshes visible drawers, fixes 48-char source matching, and keeps HTTP keep-alive sockets reusable.\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.11/patches-4.7.0-u32.11.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.10"
+  "version": "4.7.0-u32.11"
 }
