@@ -104,6 +104,24 @@ public final class GboardShiftDeleteEventBinding {
         return result;
     }
 
+    /** Copies {@code event} with its entry key code replaced, preserving payload and metadata. */
+    public Object withCode(Object event, int newCode) throws ReflectiveOperationException {
+        if (event == null || event.getClass() != eventType) return event;
+        Object data = entries.get(event);
+        if (data == null || Array.getLength(data) != 1) return event;
+        Object entry = Array.get(data, 0);
+        if (entry == null) return event;
+        if (code.getInt(entry) == newCode) return event;
+        Object replacement = entryConstructor.newInstance(
+                newCode, intention.get(entry), payload.get(entry), flags.getInt(entry));
+        Object result = copy.invoke(null, event);
+        if (result == null || result.getClass() != eventType) return event;
+        Object array = Array.newInstance(entryType, 1);
+        Array.set(array, 0, replacement);
+        entries.set(result, array);
+        return result;
+    }
+
     private static boolean hasActionNames(Class<?> type) {
         if (!type.isEnum()) return false;
         Set<String> names = new HashSet<>();

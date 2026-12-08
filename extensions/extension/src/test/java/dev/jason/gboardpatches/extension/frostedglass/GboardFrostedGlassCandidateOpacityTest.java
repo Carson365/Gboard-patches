@@ -8,6 +8,9 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.widget.TextView;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -127,6 +130,45 @@ public class GboardFrostedGlassCandidateOpacityTest {
             assertEquals(Color.BLACK, pill.getCurrentTextColor());
             f.restore();
             assertEquals(0xff101010, mid.getCurrentTextColor());
+        }
+    }
+
+    @Test public void forCandidateKeyWithForegroundSpanAndStateListDarkFillIsLiftedToLight()
+            throws Exception {
+        try (var f = new GboardFrostedGlassKeyOpacityTest.Fixture()) {
+            android.widget.LinearLayout header = new android.widget.LinearLayout(f.activity.get());
+            header.setTag(".keyboard-header-area");
+            TextView left = new TextView(f.activity.get());
+            left.setTag(".for-candidate-key");
+            left.setText("keyboar");
+            left.setTextColor(Color.WHITE);
+            TextView mid = new TextView(f.activity.get());
+            mid.setTag(".for-candidate-key");
+            SpannableString spanText = new SpannableString("keyboard");
+            spanText.setSpan(new ForegroundColorSpan(Color.BLACK), 0, spanText.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            mid.setText(spanText);
+            mid.setTextColor(Color.BLACK);
+            StateListDrawable pillBg = new StateListDrawable();
+            pillBg.addState(new int[]{android.R.attr.state_selected},
+                    new ColorDrawable(0x40202020));
+            pillBg.addState(new int[]{}, new ColorDrawable(Color.TRANSPARENT));
+            mid.setBackground(pillBg);
+            mid.setSelected(true);
+            header.addView(left);
+            header.addView(mid);
+            f.root.addView(header);
+            f.apply();
+            assertEquals(Color.WHITE, mid.getCurrentTextColor());
+            ForegroundColorSpan[] spans = ((Spanned) mid.getText())
+                    .getSpans(0, mid.getText().length(), ForegroundColorSpan.class);
+            assertEquals(1, spans.length);
+            assertEquals(Color.WHITE, spans[0].getForegroundColor());
+            f.restore();
+            assertEquals(Color.BLACK, mid.getCurrentTextColor());
+            ForegroundColorSpan[] restored = ((Spanned) mid.getText())
+                    .getSpans(0, mid.getText().length(), ForegroundColorSpan.class);
+            assertEquals(Color.BLACK, restored[0].getForegroundColor());
         }
     }
 

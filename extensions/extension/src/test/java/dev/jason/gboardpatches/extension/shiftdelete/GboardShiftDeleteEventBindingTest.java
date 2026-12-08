@@ -65,6 +65,18 @@ public class GboardShiftDeleteEventBindingTest {
         assertSame(delete, binding.remap(delete, session::key));
     }
 
+    @Test public void withCodePreservesPayloadAndWorksWithoutMetadata() throws Exception {
+        GboardShiftDeleteEventBinding binding = GboardShiftDeleteEventBinding.resolve(Event.class);
+        Event payloadEvent = event(Action.DOWN, ShiftDeleteSession.SHIFT_DOWN, "other.feature");
+        payloadEvent.meta = null;
+        Event zeroed = (Event) binding.withCode(payloadEvent, 0);
+        assertNotSame(payloadEvent, zeroed);
+        assertEquals(0, zeroed.keys[0].first);
+        assertEquals("other.feature", zeroed.keys[0].extra);
+        assertNull(zeroed.meta);
+        assertEquals(ShiftDeleteSession.SHIFT_DOWN, payloadEvent.keys[0].first);
+    }
+
     @Test public void foreignEventsAndNullPassThrough() throws Exception {
         GboardShiftDeleteEventBinding binding = GboardShiftDeleteEventBinding.resolve(Event.class);
         Object other = new Object();

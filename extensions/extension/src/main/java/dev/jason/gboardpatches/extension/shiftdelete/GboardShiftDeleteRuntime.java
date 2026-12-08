@@ -5,9 +5,13 @@ import android.inputmethodservice.InputMethodService;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.inputmethod.InputConnection;
 
+import java.lang.reflect.Array;
+
+import dev.jason.gboardpatches.extension.core.input.GboardEditorActions;
 import dev.jason.gboardpatches.extension.settings.GboardPatchesSettings;
 
 /**
@@ -19,6 +23,7 @@ import dev.jason.gboardpatches.extension.settings.GboardPatchesSettings;
  * costs the feature instead of every key press.
  */
 public final class GboardShiftDeleteRuntime {
+    private static final String TAG = "GboardShiftDelete";
     private static final ShiftDeleteSession SESSION = new ShiftDeleteSession();
     private static final ShiftDeleteEnabledCache ENABLED = new ShiftDeleteEnabledCache();
 
@@ -37,22 +42,77 @@ public final class GboardShiftDeleteRuntime {
         try {
             if (!isEnabled(context)) return event;
             GboardShiftDeleteEventBinding resolved = bindingFor(event.getClass());
-            Object mapped = resolved.remap(event, SESSION::key);
-            if (mapped == null || mapped == event || mapped.getClass() != event.getClass()) {
+            if (resolved.hardwareEvent.get(event) != null) return event;
+            Object data = resolved.entries.get(event);
+            if (data == null || Array.getLength(data) != 1) return event;
+            Object entry = Array.get(data, 0);
+            if (entry == null) return event;
+            Object type = resolved.action.get(event);
+            if (!(type instanceof Enum<?> kind)) return event;
+            String actionName = kind.name();
+            int originalCode = resolved.code.getInt(entry);
+
+            updateShiftChordState(actionName, originalCode);
+            if (!SESSION.isShiftHeld() || originalCode != ShiftDeleteSession.DELETE) {
                 return event;
             }
-            if (service instanceof InputMethodService ims
-                    && tryDirectForwardDelete(ims.getCurrentInputConnection())) {
-                Object consumed = resolved.remap(event, (action, code) -> 0);
-                if (consumed != null && consumed.getClass() == event.getClass()) {
-                    return consumed;
+            if (!"PRESS".equals(actionName) && !"LONG_PRESS".equals(actionName)) {
+                return event;
+            }
+
+            boolean deleted = false;
+            if (service instanceof InputMethodService ims) {
+                InputConnection ic = ims.getCurrentInputConnection();
+                deleted = tryDirectForwardDelete(ic);
+                if (!deleted) {
+                    deleted = GboardEditorActions.sendKey(
+                            ims,
+                            KeyEvent.KEYCODE_FORWARD_DEL,
+                            () -> ims.getCurrentInputConnection() == ic);
                 }
             }
-            return mapped;
+            Log.i(TAG, "Shift+Backspace action=" + actionName + " deleted=" + deleted);
+            Object consumed = copyWithCode(resolved, event, 0);
+            if (consumed != null && consumed.getClass() == event.getClass()) {
+                return consumed;
+            }
+            Object mapped = copyWithCode(resolved, event, ShiftDeleteSession.FORWARD_DELETE);
+            return mapped != null && mapped.getClass() == event.getClass() ? mapped : event;
         } catch (Throwable error) {
-            Log.w("GboardShiftDelete", "Shift+Backspace remap failed; disabling for session", error);
+            Log.w(TAG, "Shift+Backspace remap failed; disabling for session", error);
             disable(error);
             return event;
+        }
+    }
+
+    private static void updateShiftChordState(String actionName, int code) {
+        if (code == ShiftDeleteSession.SHIFT_DOWN) {
+            if ("DOWN".equals(actionName) || "PRESS".equals(actionName)) {
+                SESSION.key("DOWN", ShiftDeleteSession.SHIFT_DOWN);
+            }
+            return;
+        }
+        if (code == ShiftDeleteSession.SHIFT_UP) {
+            if ("UP".equals(actionName) || "PRESS".equals(actionName)) {
+                SESSION.key("UP", ShiftDeleteSession.SHIFT_UP);
+            }
+            return;
+        }
+        if (code == KeyEvent.KEYCODE_SHIFT_LEFT || code == KeyEvent.KEYCODE_SHIFT_RIGHT) {
+            if ("DOWN".equals(actionName)) {
+                SESSION.key("DOWN", ShiftDeleteSession.SHIFT_DOWN);
+            } else if ("UP".equals(actionName)) {
+                SESSION.key("UP", ShiftDeleteSession.SHIFT_UP);
+            }
+        }
+    }
+
+    private static Object copyWithCode(
+            GboardShiftDeleteEventBinding resolved, Object event, int newCode) {
+        try {
+            return resolved.withCode(event, newCode);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 

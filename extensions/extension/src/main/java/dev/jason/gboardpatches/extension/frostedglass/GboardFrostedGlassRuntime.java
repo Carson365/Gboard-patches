@@ -7,8 +7,17 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Path;
-import android.graphics.Rect;
+import android.graphics.Canvas;
 import android.graphics.Outline;
+import android.graphics.PixelFormat;
+import android.graphics.PorterDuff;
+import android.graphics.Rect;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.DrawableWrapper;
 import android.graphics.drawable.ColorDrawable;
@@ -97,13 +106,15 @@ public final class GboardFrostedGlassRuntime {
             synchronized (STATES) {
                 CONFIGURED_EXCLUSIONS.put(window, fullscreen || candidatesOnly);
             }
-            if (!GboardFrostedGlassSettingsRuntime.isEnabled()
+            boolean frostedEnabled = GboardFrostedGlassSettingsRuntime.isEnabled();
+            int navPaddingPercent = GboardFrostedGlassSettingsRuntime.navPaddingPercent();
+            if ((!frostedEnabled && navPaddingPercent >= 100)
                     || fullscreen || candidatesOnly) {
                 disable(window);
                 return;
             }
             ensureHiddenApiAccess();
-            if (canUseBackgroundBlur(service)) scheduleApply(window, service);
+            if (frostedEnabled && canUseBackgroundBlur(service)) scheduleApply(window, service);
             else prepareBeforeDraw(window, service);
         } catch (Throwable ignored) {
             // Lifecycle entry points must fail closed and never crash the IME.
@@ -124,13 +135,18 @@ public final class GboardFrostedGlassRuntime {
             synchronized (STATES) {
                 CONFIGURED_EXCLUSIONS.put(window, fullscreen || candidatesOnly);
             }
-            if (!GboardFrostedGlassSettingsRuntime.isEnabled()
-                    || fullscreen || candidatesOnly || context == null) {
+            if (fullscreen || candidatesOnly || context == null) {
+                disable(window);
+                return;
+            }
+            boolean frostedEnabled = GboardFrostedGlassSettingsRuntime.isEnabled();
+            int navPaddingPercent = GboardFrostedGlassSettingsRuntime.navPaddingPercent();
+            if (!frostedEnabled && navPaddingPercent >= 100) {
                 disable(window);
                 return;
             }
             ensureHiddenApiAccess();
-            if (canUseBackgroundBlur(context)) scheduleApply(window, context);
+            if (frostedEnabled && canUseBackgroundBlur(context)) scheduleApply(window, context);
             else prepareBeforeDraw(window, context);
         } catch (Throwable ignored) {
             // Lifecycle entry points must fail closed and never crash the IME.
@@ -150,13 +166,18 @@ public final class GboardFrostedGlassRuntime {
             if (window == null) {
                 return;
             }
-            if (!GboardFrostedGlassSettingsRuntime.isEnabled()
-                    || isSurfaceExcluded(window, service)) {
+            if (isSurfaceExcluded(window, service)) {
+                disable(window);
+                return;
+            }
+            boolean frostedEnabled = GboardFrostedGlassSettingsRuntime.isEnabled();
+            int navPaddingPercent = GboardFrostedGlassSettingsRuntime.navPaddingPercent();
+            if (!frostedEnabled && navPaddingPercent >= 100) {
                 disable(window);
                 return;
             }
             ensureHiddenApiAccess();
-            if (canUseBackgroundBlur(service)) scheduleApply(window, service);
+            if (frostedEnabled && canUseBackgroundBlur(service)) scheduleApply(window, service);
             else prepareBeforeDraw(window, service);
         } catch (Throwable ignored) {
             // Lifecycle entry points must fail closed and never crash the IME.
@@ -253,6 +274,12 @@ public final class GboardFrostedGlassRuntime {
         }
         if (state.decorLayoutObserverInstalled && state.observedDecor != null)
             state.observedDecor.removeOnLayoutChangeListener(state.decorLayoutObserver);
+        if (state.containerLayoutListener != null && !state.observedContainers.isEmpty()) {
+            for (ViewGroup container : state.observedContainers.keySet()) {
+                cleanupStep(() -> container.removeOnLayoutChangeListener(state.containerLayoutListener));
+            }
+        }
+        state.observedContainers.clear();
         state.preDrawTree = null;
         state.preDrawObserver = null;
         state.decorLayoutObserverInstalled = false;
@@ -488,30 +515,40 @@ public final class GboardFrostedGlassRuntime {
             // throttled layout refresh invalidate this snapshot; an unavailable setting
             // disables only this session.
             if (!state.settingsLoaded) {
-                if (!GboardFrostedGlassSettingsRuntime.isEnabled()) {
+                boolean frostedEnabled = GboardFrostedGlassSettingsRuntime.isEnabled();
+                int navPaddingPercent = GboardFrostedGlassSettingsRuntime.navPaddingPercent();
+                if (!frostedEnabled && navPaddingPercent >= 100) {
                     disable(window);
                     return;
                 }
+                state.frostedEnabled = frostedEnabled;
                 state.radiusPx = GboardFrostedGlassSettingsRuntime.blurRadiusPx();
                 state.customOpacity = GboardFrostedGlassSettingsRuntime.customOpacityPercent();
                 state.customKeyOpacity = GboardFrostedGlassSettingsRuntime.customKeyOpacity();
                 state.navigationEnabled = GboardFrostedGlassSettingsRuntime.isSeamlessNavBarEnabled();
-                state.navPaddingPercent = GboardFrostedGlassSettingsRuntime.navPaddingPercent();
+                state.navPaddingPercent = navPaddingPercent;
                 state.gpuKeepAlive = GboardFrostedGlassSettingsRuntime.isGpuKeepAliveEnabled();
-                state.preferWindowBlur = GboardFrostedGlassSettingsRuntime.isPreferWindowBlurEnabled();
                 state.settingsLoaded = true;
                 state.settingsLoadedAt = SystemClock.uptimeMillis();
             }
             state.ready = false;
             ++state.pass;
-            int radiusPx = state.radiusPx;
-            int customOpacity = state.customOpacity;
             View decor = window.getDecorView();
             // The first window layout can precede InputView inflation. Keep the observer
             // alive until the semantic root arrives instead of disposing this session.
             View root = resolveKeyboardRoot(decor, state);
             if (root == null || !root.isAttachedToWindow()) return;
             applyInputBottomPadding(root, state);
+            if (!state.frostedEnabled) {
+                stopGpuKeepAlive(state);
+                clearBlurEffects(window, state);
+                restoreCandidateTextColors(state);
+                releaseWindowNavigation(window, state);
+                state.ready = true;
+                return;
+            }
+            int radiusPx = state.radiusPx;
+            int customOpacity = state.customOpacity;
             if (state.windowBackgroundChanged && state.windowBlurRoot == root) {
                 GboardFrostedGlassShape shape = GboardFrostedGlassShape.resolve(root, root.getBackground());
                 if (radiusPx > 0 && canUseBackgroundBlur(context) && isBoundedSurface(window)
@@ -536,14 +573,10 @@ public final class GboardFrostedGlassRuntime {
                 updateGpuKeepAlive(decor, state);
                 return;
             }
-            if (!state.preferWindowBlur
-                    && applyMiuiLocalBlur(window, decor, root, radiusPx, customOpacity, state)) {
+            if (applyMiuiLocalBlur(window, decor, root, radiusPx, customOpacity, state)) {
                 state.ready = true;
                 updateGpuKeepAlive(decor, state);
                 return;
-            }
-            if (state.preferWindowBlur) {
-                restoreLocalBackground(state);
             }
             GboardFrostedGlassShape shape = GboardFrostedGlassShape.resolve(root, root.getBackground());
             if (!canUseBackgroundBlur(context)
@@ -1225,7 +1258,18 @@ public final class GboardFrostedGlassRuntime {
 
     private static void discoverTargets(View decor, View root, State state) {
         state.targets.clear();
-        collectTargets(decor, false, state.targets);
+        if (state.containerLayoutListener == null) {
+            state.containerLayoutListener = (v, l, t, r, b, ol, ot, orr, ob) -> {
+                state.structureDirty = true;
+            };
+        }
+        if (!state.observedContainers.isEmpty()) {
+            for (ViewGroup existing : state.observedContainers.keySet()) {
+                cleanupStep(() -> existing.removeOnLayoutChangeListener(state.containerLayoutListener));
+            }
+            state.observedContainers.clear();
+        }
+        collectTargets(decor, false, state);
         state.targetsRoot = root;
         state.targetsRootChildCount = root instanceof android.view.ViewGroup group
                 ? group.getChildCount() : -1;
@@ -1236,21 +1280,34 @@ public final class GboardFrostedGlassRuntime {
         pruneCandidateTextColors(state);
     }
 
-    private static void collectTargets(View view, boolean insideCandidates, List<Target> out) {
+    private static boolean isCandidateTag(String tag) {
+        return tag != null && (tag.startsWith(".candidates-area")
+                || tag.equals(".candidates")
+                || tag.startsWith(".candidates.")
+                || tag.startsWith(".candidate-holder")
+                || tag.contains(".for-candidate-key")
+                || tag.startsWith(".reading-text-candidates-holder"));
+    }
+
+    private static void collectTargets(View view, boolean insideCandidates, State state) {
         if (view == null) return;
         String tag = view.getTag() instanceof String s ? s : null;
-        boolean nextCandidates = insideCandidates
-                || (tag != null && tag.startsWith(".candidates-area"));
+        boolean nextCandidates = insideCandidates || isCandidateTag(tag);
         int kinds = tag != null ? targetKinds(tag) : 0;
         if (nextCandidates && view instanceof android.widget.TextView) {
             kinds |= TARGET_CANDIDATES_TEXT;
         }
         if (kinds != 0) {
-            out.add(new Target(view, tag, kinds));
+            state.targets.add(new Target(view, tag, kinds));
         }
         if (view instanceof android.view.ViewGroup group) {
+            if ((nextCandidates || (tag != null && tag.contains(".keyboard-header-area")))
+                    && !state.observedContainers.containsKey(group)) {
+                group.addOnLayoutChangeListener(state.containerLayoutListener);
+                state.observedContainers.put(group, Boolean.TRUE);
+            }
             for (int index = 0; index < group.getChildCount(); index++) {
-                collectTargets(group.getChildAt(index), nextCandidates, out);
+                collectTargets(group.getChildAt(index), nextCandidates, state);
             }
         }
     }
@@ -1818,11 +1875,11 @@ public final class GboardFrostedGlassRuntime {
         boolean navigationEnabled = true;
         boolean navigationJoined;
         int radiusPx;
+        boolean frostedEnabled;
         int customOpacity;
         int customKeyOpacity = -1;
         int navPaddingPercent = 100;
         boolean gpuKeepAlive;
-        boolean preferWindowBlur;
         int localRadiusPx;
         GboardFrostedGlassShape localShape;
         GboardFrostedGlassShape windowShape;
@@ -1845,8 +1902,12 @@ public final class GboardFrostedGlassRuntime {
         final Map<Drawable, SurfaceAlpha> originalSurfaceAlphas = new IdentityHashMap<>();
         final Map<Drawable, SurfaceAlpha> originalKeyAlphas = new IdentityHashMap<>();
         final Map<android.widget.TextView, ColorStateList> originalCandidateTextColors = new IdentityHashMap<>();
+        final Map<android.widget.TextView, CharSequence> originalCandidateTexts = new IdentityHashMap<>();
+        final Map<ViewGroup, Boolean> observedContainers = new IdentityHashMap<>();
+        View.OnLayoutChangeListener containerLayoutListener;
         final Map<View, InputPaddingSnapshot> originalInputPaddings = new IdentityHashMap<>();
         View gpuKeepAliveView;
+        boolean gpuSurfaceReady;
         Runnable gpuKeepAliveTick;
         View gpuKeepAliveHost;
         long layoutGeneration;
@@ -2003,14 +2064,27 @@ public final class GboardFrostedGlassRuntime {
         }
         if (state.gpuKeepAliveTick != null) return;
         if (state.gpuKeepAliveView == null && decor instanceof ViewGroup group) {
-            View node = new View(decor.getContext());
-            node.setBackgroundColor(Color.WHITE);
-            node.setAlpha(0.005f);
-            node.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            node.setClickable(false);
-            node.setFocusable(false);
-            group.addView(node, new ViewGroup.LayoutParams(1, 1));
-            state.gpuKeepAliveView = node;
+            SurfaceView sv = new SurfaceView(decor.getContext());
+            sv.setZOrderOnTop(false);
+            sv.setZOrderMediaOverlay(false);
+            sv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            sv.setClickable(false);
+            sv.setFocusable(false);
+            sv.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+            sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(SurfaceHolder holder) {
+                    state.gpuSurfaceReady = true;
+                    pinSurfaceFrameRate(holder.getSurface());
+                }
+                @Override public void surfaceChanged(SurfaceHolder holder, int f, int w, int h) {
+                    state.gpuSurfaceReady = true;
+                }
+                @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                    state.gpuSurfaceReady = false;
+                }
+            });
+            group.addView(sv, 0, new ViewGroup.LayoutParams(1, 1));
+            state.gpuKeepAliveView = sv;
         }
         final boolean[] flip = new boolean[1];
         Runnable[] slot = new Runnable[1];
@@ -2022,13 +2096,18 @@ public final class GboardFrostedGlassRuntime {
                 return;
             }
             flip[0] = !flip[0];
-            if (flip[0]) {
-                if (state.gpuKeepAliveView != null) {
-                    float cur = state.gpuKeepAliveView.getAlpha();
-                    state.gpuKeepAliveView.setAlpha(cur > 0.007f ? 0.004f : 0.008f);
-                }
-                if (state.localBlurView != null && state.localBlurView.isAttachedToWindow()) {
-                    state.localBlurView.invalidate();
+            if (state.gpuKeepAliveView instanceof SurfaceView sv && state.gpuSurfaceReady) {
+                try {
+                    Canvas canvas = sv.getHolder().lockCanvas();
+                    if (canvas != null) {
+                        try {
+                            canvas.drawColor(Color.argb(1, flip[0] ? 1 : 2, 0, 0), PorterDuff.Mode.SRC);
+                        } finally {
+                            sv.getHolder().unlockCanvasAndPost(canvas);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    state.gpuSurfaceReady = false;
                 }
             }
             decor.postOnAnimation(slot[0]);
@@ -2039,7 +2118,23 @@ public final class GboardFrostedGlassRuntime {
         decor.postOnAnimation(tick);
     }
 
+    private static void pinSurfaceFrameRate(Surface surface) {
+        if (surface == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        try {
+            Method m = Surface.class.getMethod("setFrameRate", float.class, int.class, int.class);
+            m.invoke(surface, 120f, 1, 1);
+        } catch (Throwable ignored) {
+            try {
+                Method m = Surface.class.getMethod("setFrameRate", float.class, int.class);
+                m.invoke(surface, 120f, 1);
+            } catch (Throwable ignored2) {
+                // Best-effort refresh-rate pin on API 30+.
+            }
+        }
+    }
+
     private static void stopGpuKeepAlive(State state) {
+        state.gpuSurfaceReady = false;
         Runnable pending = state.gpuKeepAliveTick;
         View host = state.gpuKeepAliveHost;
         state.gpuKeepAliveTick = null;
@@ -2058,15 +2153,49 @@ public final class GboardFrostedGlassRuntime {
             android.widget.TextView tv, int lightFallback, State state) {
         if (hasOpaqueLightBackground(tv)) return;
         int cur = tv.getCurrentTextColor();
-        if (Color.alpha(cur) == 0 || colorLuminance(cur) >= 115f) return;
-        if (!state.originalCandidateTextColors.containsKey(tv)) {
-            state.originalCandidateTextColors.put(tv, tv.getTextColors());
+        if (Color.alpha(cur) != 0 && colorLuminance(cur) < 115f) {
+            if (!state.originalCandidateTextColors.containsKey(tv)) {
+                state.originalCandidateTextColors.put(tv, tv.getTextColors());
+            }
+            tv.setTextColor(lightFallback);
         }
-        tv.setTextColor(lightFallback);
+        CharSequence text = tv.getText();
+        if (text instanceof Spanned spanned && spanned.length() > 0) {
+            ForegroundColorSpan[] spans = spanned.getSpans(0, spanned.length(), ForegroundColorSpan.class);
+            if (spans != null && spans.length > 0) {
+                boolean hasDarkSpan = false;
+                for (ForegroundColorSpan span : spans) {
+                    int c = span.getForegroundColor();
+                    if (Color.alpha(c) != 0 && colorLuminance(c) < 115f) {
+                        hasDarkSpan = true;
+                        break;
+                    }
+                }
+                if (hasDarkSpan) {
+                    if (!state.originalCandidateTexts.containsKey(tv)) {
+                        state.originalCandidateTexts.put(tv, text);
+                    }
+                    SpannableStringBuilder ssb = new SpannableStringBuilder(spanned);
+                    for (ForegroundColorSpan span : ssb.getSpans(0, ssb.length(), ForegroundColorSpan.class)) {
+                        int c = span.getForegroundColor();
+                        if (Color.alpha(c) != 0 && colorLuminance(c) < 115f) {
+                            int start = ssb.getSpanStart(span);
+                            int end = ssb.getSpanEnd(span);
+                            int flags = ssb.getSpanFlags(span);
+                            ssb.removeSpan(span);
+                            if (start >= 0 && end >= start) {
+                                ssb.setSpan(new ForegroundColorSpan(lightFallback), start, end, flags);
+                            }
+                        }
+                    }
+                    tv.setText(ssb);
+                }
+            }
+        }
     }
 
     private static void pruneCandidateTextColors(State state) {
-        if (state.originalCandidateTextColors.isEmpty()) return;
+        if (state.originalCandidateTextColors.isEmpty() && state.originalCandidateTexts.isEmpty()) return;
         Map<android.widget.TextView, Boolean> live = new IdentityHashMap<>();
         for (Target target : state.targets) {
             if ((target.kinds & TARGET_CANDIDATES_TEXT) == 0) continue;
@@ -2081,20 +2210,37 @@ public final class GboardFrostedGlassRuntime {
             cleanupStep(() -> entry.getKey().setTextColor(entry.getValue()));
             it.remove();
         }
+        var textIt = state.originalCandidateTexts.entrySet().iterator();
+        while (textIt.hasNext()) {
+            var entry = textIt.next();
+            if (live.containsKey(entry.getKey())) continue;
+            cleanupStep(() -> entry.getKey().setText(entry.getValue()));
+            textIt.remove();
+        }
     }
 
     private static void restoreCandidateTextColors(State state) {
-        if (state.originalCandidateTextColors.isEmpty()) return;
-        for (var entry : state.originalCandidateTextColors.entrySet()) {
-            cleanupStep(() -> entry.getKey().setTextColor(entry.getValue()));
+        if (!state.originalCandidateTextColors.isEmpty()) {
+            for (var entry : state.originalCandidateTextColors.entrySet()) {
+                cleanupStep(() -> entry.getKey().setTextColor(entry.getValue()));
+            }
+            state.originalCandidateTextColors.clear();
         }
-        state.originalCandidateTextColors.clear();
+        if (!state.originalCandidateTexts.isEmpty()) {
+            for (var entry : state.originalCandidateTexts.entrySet()) {
+                cleanupStep(() -> entry.getKey().setText(entry.getValue()));
+            }
+            state.originalCandidateTexts.clear();
+        }
     }
 
     private static boolean hasOpaqueLightBackground(View view) {
         View cur = view;
         for (int hop = 0; hop < 2 && cur != null; hop++) {
             Drawable bg = opacityTarget(cur.getBackground());
+            if (bg instanceof android.graphics.drawable.DrawableContainer dc) {
+                bg = opacityTarget(dc.getCurrent());
+            }
             Integer fill = extractFillColor(bg);
             if (fill != null && Color.alpha(fill) >= 160 && colorLuminance(fill) >= 150f) {
                 return true;
