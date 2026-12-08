@@ -16,6 +16,12 @@ public final class GboardFrostedGlassSettings {
     // Keep the seamless navigation bar preference in the Frosted Glass settings page.
     public static final String PREF_KEY_SEAMLESS_NAV_BAR_ENABLED = "pref_seamless_nav_bar_enabled";
     public static final boolean DEFAULT_SEAMLESS_NAV_BAR_ENABLED = true;
+    public static final String PREF_KEY_NAV_PADDING_PERCENT = "pref_frosted_glass_nav_padding_percent";
+    public static final int DEFAULT_NAV_PADDING_PERCENT = 100;
+    public static final String PREF_KEY_GPU_KEEPALIVE = "pref_frosted_glass_gpu_keepalive";
+    public static final boolean DEFAULT_GPU_KEEPALIVE = false;
+    public static final String PREF_KEY_PREFER_WINDOW_BLUR = "pref_frosted_glass_prefer_window_blur";
+    public static final boolean DEFAULT_PREFER_WINDOW_BLUR = false;
     private static final String PREF_KEY_HEADER_ALPHA = "pref_frosted_glass_header_alpha";
     private static final String PREF_KEY_BODY_ALPHA = "pref_frosted_glass_body_alpha";
     private static final String PREF_KEY_KEYTOP_ALPHA = "pref_frosted_glass_keytop_alpha";
@@ -24,9 +30,9 @@ public final class GboardFrostedGlassSettings {
     public static final String TRANSPARENCY_MODE_THEME = "theme";
     public static final String TRANSPARENCY_MODE_CUSTOM = "custom";
     public static final int DEFAULT_CUSTOM_OPACITY = 20;
-    public static final int MIN_BLUR_STRENGTH = 1;
+    public static final int MIN_BLUR_STRENGTH = 0;
     public static final int MAX_BLUR_STRENGTH = 100;
-    public static final int MIN_BLUR_RADIUS_PX = 1;
+    public static final int MIN_BLUR_RADIUS_PX = 0;
     public static final int MAX_BLUR_RADIUS_PX = 160;
 
     private GboardFrostedGlassSettings() {
@@ -99,6 +105,37 @@ public final class GboardFrostedGlassSettings {
         return DEFAULT_SEAMLESS_NAV_BAR_ENABLED;
     }
 
+    public static int readNavPaddingPercent(SharedPreferences preferences) {
+        if (preferences == null) return DEFAULT_NAV_PADDING_PERCENT;
+        Object raw = preferences.getAll().get(PREF_KEY_NAV_PADDING_PERCENT);
+        if (raw == null) return DEFAULT_NAV_PADDING_PERCENT;
+        try {
+            int value = raw instanceof Number number
+                    ? number.intValue() : Integer.parseInt(String.valueOf(raw));
+            return sanitizeOpacity(value);
+        } catch (Throwable ignored) {
+            return DEFAULT_NAV_PADDING_PERCENT;
+        }
+    }
+
+    public static boolean readGpuKeepAlive(SharedPreferences preferences) {
+        return readBoolean(preferences, PREF_KEY_GPU_KEEPALIVE, DEFAULT_GPU_KEEPALIVE);
+    }
+
+    public static boolean readPreferWindowBlur(SharedPreferences preferences) {
+        return readBoolean(preferences, PREF_KEY_PREFER_WINDOW_BLUR, DEFAULT_PREFER_WINDOW_BLUR);
+    }
+
+    private static boolean readBoolean(SharedPreferences preferences, String key, boolean defValue) {
+        Object value = preferences == null ? null : preferences.getAll().get(key);
+        if (value instanceof Boolean enabled) return enabled;
+        if (value instanceof String text) {
+            if ("true".equalsIgnoreCase(text)) return true;
+            if ("false".equalsIgnoreCase(text)) return false;
+        }
+        return defValue;
+    }
+
     private static int readOpacity(SharedPreferences preferences, String key) {
         if (preferences == null) {
             return DEFAULT_CUSTOM_OPACITY;
@@ -123,6 +160,7 @@ public final class GboardFrostedGlassSettings {
 
     public static int blurStrengthToRadiusPx(int value) {
         int strength = sanitizeBlurStrength(value);
+        if (strength <= 0) return 0;
         float span = MAX_BLUR_RADIUS_PX - MIN_BLUR_RADIUS_PX;
         float strengthSpan = MAX_BLUR_STRENGTH - MIN_BLUR_STRENGTH;
         return Math.round(MIN_BLUR_RADIUS_PX
@@ -228,6 +266,30 @@ public final class GboardFrostedGlassSettings {
         }
         return editor(context)
                 .putBoolean(PREF_KEY_SEAMLESS_NAV_BAR_ENABLED, enabled).commit();
+    }
+
+    public static boolean writeNavPaddingPercent(Context context, int percent) {
+        if (context == null) {
+            return false;
+        }
+        return editor(context)
+                .putInt(PREF_KEY_NAV_PADDING_PERCENT, sanitizeOpacity(percent)).commit();
+    }
+
+    public static boolean writeGpuKeepAlive(Context context, boolean enabled) {
+        if (context == null) {
+            return false;
+        }
+        return editor(context)
+                .putBoolean(PREF_KEY_GPU_KEEPALIVE, enabled).commit();
+    }
+
+    public static boolean writePreferWindowBlur(Context context, boolean enabled) {
+        if (context == null) {
+            return false;
+        }
+        return editor(context)
+                .putBoolean(PREF_KEY_PREFER_WINDOW_BLUR, enabled).commit();
     }
 
     /** The settings page's single write path; runtime reads use the guarded runtime store. */

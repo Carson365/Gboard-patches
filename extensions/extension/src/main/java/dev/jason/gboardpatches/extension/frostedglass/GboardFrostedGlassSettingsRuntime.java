@@ -67,4 +67,28 @@ public final class GboardFrostedGlassSettingsRuntime {
             return false;
         }
     }
+
+    public static int navPaddingPercent() {
+        try {
+            return GboardFrostedGlassSettings.readNavPaddingPercent(prefs());
+        } catch (Throwable ignored) {
+            return GboardFrostedGlassSettings.DEFAULT_NAV_PADDING_PERCENT;
+        }
+    }
+
+    public static boolean isGpuKeepAliveEnabled() {
+        try {
+            return GboardFrostedGlassSettings.readGpuKeepAlive(prefs());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isPreferWindowBlurEnabled() {
+        try {
+            return GboardFrostedGlassSettings.readPreferWindowBlur(prefs());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
 }

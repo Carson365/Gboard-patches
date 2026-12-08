@@ -41,4 +41,37 @@ public class GboardShiftDeleteRuntimeTest {
         GboardShiftDeleteRuntime.onTouchEvent(null);
         assertNull(GboardShiftDeleteRuntime.failure());
     }
+
+    @Test public void directForwardDeleteUsesInputConnectionDeleteSurrounding() {
+        StringBuilder buffer = new StringBuilder("hello world");
+        final int cursor = 5;
+        android.view.inputmethod.InputConnection ic =
+                (android.view.inputmethod.InputConnection) java.lang.reflect.Proxy.newProxyInstance(
+                        android.view.inputmethod.InputConnection.class.getClassLoader(),
+                        new Class<?>[] { android.view.inputmethod.InputConnection.class },
+                        (proxy, method, args) -> {
+                            String name = method.getName();
+                            if ("getSelectedText".equals(name)) {
+                                return null;
+                            }
+                            if ("getTextAfterCursor".equals(name)) {
+                                int len = (Integer) args[0];
+                                return buffer.substring(cursor, Math.min(buffer.length(), cursor + len));
+                            }
+                            if ("deleteSurroundingTextInCodePoints".equals(name)
+                                    || "deleteSurroundingText".equals(name)) {
+                                int before = (Integer) args[0];
+                                int after = (Integer) args[1];
+                                if (before == 0 && after == 1 && cursor < buffer.length()) {
+                                    buffer.deleteCharAt(cursor);
+                                    return true;
+                                }
+                                return false;
+                            }
+                            return false;
+                        });
+        org.junit.Assert.assertTrue(GboardShiftDeleteRuntime.tryDirectForwardDelete(ic));
+        assertEquals("helloworld", buffer.toString());
+        org.junit.Assert.assertFalse(GboardShiftDeleteRuntime.tryDirectForwardDelete(null));
+    }
 }

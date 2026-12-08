@@ -133,13 +133,19 @@ public final class GboardFrostedGlassSettingsFeature
                     transparencyHelpTitle, transparencyHelpSummary, true));
             rows.add(new GboardPatchesSettingsContract.SelectorRow(
                     radiusTitle, radiusSummary, Integer.toString(strength), enabled,
-                    () -> GboardPatchesSettingsContract.showPositiveIntegerDialog(host,
-                            radiusTitle, radiusHint, strength, value -> {
-                                if (!GboardFrostedGlassSettings.writeBlurStrength(context, value)) {
-                                    Log.w(TAG, "Failed to persist frosted glass radius");
+                    () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                            radiusTitle, "0-100 (0 = translucent without blur)",
+                            Integer.toString(strength), raw -> {
+                                try {
+                                    int value = Integer.parseInt(raw.trim());
+                                    if (!GboardFrostedGlassSettings.writeBlurStrength(context, value)) {
+                                        Log.w(TAG, "Failed to persist frosted glass radius");
+                                    }
+                                    GboardPatchesSettingsContract.refresh(host);
+                                    requestRestart(host);
+                                } catch (NumberFormatException invalid) {
+                                    GboardPatchesSettingsContract.showMessage(host, "Enter an integer between 0 and 100.");
                                 }
-                                GboardPatchesSettingsContract.refresh(host);
-                                requestRestart(host);
                             })));
             addTransparencyRows(rows, host, context, enabled, false, transparencyMode, opacity);
             addTransparencyRows(rows, host, context, enabled, true,
@@ -153,6 +159,43 @@ public final class GboardFrostedGlassSettingsFeature
                         }
                         GboardPatchesSettingsContract.refresh(host);
                         requestRestart(host);
+                    }));
+            int navPadding = GboardFrostedGlassSettings.readNavPaddingPercent(preferences);
+            rows.add(new GboardPatchesSettingsContract.SelectorRow(
+                    "Bottom bar padding",
+                    "Scale the bottom navigation bar inset (0%-100%; lower reduces empty gap, 0% sits flush).",
+                    navPadding + "%",
+                    enabled,
+                    () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                            "Bottom bar padding (0-100%)",
+                            "100",
+                            Integer.toString(navPadding),
+                            raw -> {
+                                try {
+                                    int parsed = Integer.parseInt(raw.trim());
+                                    GboardFrostedGlassSettings.writeNavPaddingPercent(context, parsed);
+                                    GboardPatchesSettingsContract.refresh(host);
+                                } catch (NumberFormatException invalid) {
+                                    GboardPatchesSettingsContract.showMessage(host, "Enter an integer between 0 and 100.");
+                                }
+                            })));
+            rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                    "Keep GPU blur active (Pixel flicker test)",
+                    "Redraws an invisible 1px node while open to keep GPU composition active on Tensor (uses slightly more battery while typing).",
+                    enabled,
+                    GboardFrostedGlassSettings.readGpuKeepAlive(preferences),
+                    value -> {
+                        GboardFrostedGlassSettings.writeGpuKeepAlive(context, value);
+                        GboardPatchesSettingsContract.refresh(host);
+                    }));
+            rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                    "Prefer Window blur (Experimental)",
+                    "Use system Window background blur instead of local BackgroundBlurDrawable on supported devices.",
+                    enabled,
+                    GboardFrostedGlassSettings.readPreferWindowBlur(preferences),
+                    value -> {
+                        GboardFrostedGlassSettings.writePreferWindowBlur(context, value);
+                        GboardPatchesSettingsContract.refresh(host);
                     }));
             return new GboardPatchesSettingsContract.Screen(
                     entryTitle,

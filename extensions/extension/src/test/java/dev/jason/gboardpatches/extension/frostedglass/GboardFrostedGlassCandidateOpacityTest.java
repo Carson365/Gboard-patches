@@ -102,6 +102,34 @@ public class GboardFrostedGlassCandidateOpacityTest {
         }
     }
 
+    @Test public void darkCandidateOnDarkStripIsLiftedToLightWhileOpaquePillStaysDark()
+            throws Exception {
+        try (var f = new GboardFrostedGlassKeyOpacityTest.Fixture()) {
+            android.widget.LinearLayout strip = new android.widget.LinearLayout(f.activity.get());
+            strip.setTag(".candidates-area");
+            TextView left = new TextView(f.activity.get());
+            left.setText("whi");
+            left.setTextColor(Color.WHITE);
+            TextView mid = new TextView(f.activity.get());
+            mid.setText("who");
+            mid.setTextColor(0xff101010);
+            TextView pill = new TextView(f.activity.get());
+            pill.setText("pill");
+            pill.setTextColor(Color.BLACK);
+            pill.setBackground(new ColorDrawable(Color.WHITE));
+            strip.addView(left);
+            strip.addView(mid);
+            strip.addView(pill);
+            f.root.addView(strip);
+            f.apply();
+            assertEquals(Color.WHITE, left.getCurrentTextColor());
+            assertEquals(Color.WHITE, mid.getCurrentTextColor());
+            assertEquals(Color.BLACK, pill.getCurrentTextColor());
+            f.restore();
+            assertEquals(0xff101010, mid.getCurrentTextColor());
+        }
+    }
+
     private static int pixelOverDarkBackground(ColorDrawable fill) {
         Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         try {

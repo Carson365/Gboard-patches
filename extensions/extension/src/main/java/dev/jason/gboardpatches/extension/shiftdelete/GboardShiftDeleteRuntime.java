@@ -1,8 +1,12 @@
 package dev.jason.gboardpatches.extension.shiftdelete;
 
 import android.content.Context;
+import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.MotionEvent;
+import android.view.inputmethod.InputConnection;
 
 import dev.jason.gboardpatches.extension.settings.GboardPatchesSettings;
 
@@ -32,9 +36,21 @@ public final class GboardShiftDeleteRuntime {
         if (event == null || failure != null || !(service instanceof Context context)) return event;
         try {
             if (!isEnabled(context)) return event;
-            Object mapped = bindingFor(event.getClass()).remap(event, SESSION::key);
-            return mapped != null && mapped.getClass() == event.getClass() ? mapped : event;
+            GboardShiftDeleteEventBinding resolved = bindingFor(event.getClass());
+            Object mapped = resolved.remap(event, SESSION::key);
+            if (mapped == null || mapped == event || mapped.getClass() != event.getClass()) {
+                return event;
+            }
+            if (service instanceof InputMethodService ims
+                    && tryDirectForwardDelete(ims.getCurrentInputConnection())) {
+                Object consumed = resolved.remap(event, (action, code) -> 0);
+                if (consumed != null && consumed.getClass() == event.getClass()) {
+                    return consumed;
+                }
+            }
+            return mapped;
         } catch (Throwable error) {
+            Log.w("GboardShiftDelete", "Shift+Backspace remap failed; disabling for session", error);
             disable(error);
             return event;
         }
@@ -91,6 +107,26 @@ public final class GboardShiftDeleteRuntime {
         current = GboardShiftDeleteEventBinding.resolve(eventType);
         binding = current;
         return current;
+    }
+
+    static boolean tryDirectForwardDelete(InputConnection ic) {
+        if (ic == null) return false;
+        try {
+            CharSequence selected = ic.getSelectedText(0);
+            if (selected != null && selected.length() > 0) {
+                return ic.commitText("", 1);
+            }
+            CharSequence after = ic.getTextAfterCursor(1, 0);
+            if (after == null || after.length() == 0) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                return ic.deleteSurroundingTextInCodePoints(0, 1);
+            }
+            return ic.deleteSurroundingText(0, 1);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void disable(Throwable error) {
