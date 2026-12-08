@@ -88,6 +88,9 @@ final class GboardClipboardUiHookAdapter {
             }
             GboardClipboardRuntimeSupport.ReflectionHandles handles =
                     support.reflectionHandles(adapter.getClass().getClassLoader());
+            if (handles.adapterRecyclerField == null) {
+                return;
+            }
             Object recycler = handles.adapterRecyclerField.get(adapter);
             if (!(recycler instanceof View view) || !view.isAttachedToWindow()) {
                 return;

@@ -160,7 +160,7 @@ public final class GboardWebClipboardEditSyncTest {
         assertTrue(secondEditLatch.await(5, TimeUnit.SECONDS));
         JSONObject payload = new JSONObject(requests.get(requests.size() - 1));
         assertEquals(sha256Hex("before edit"), payload.getString("old_sha256"));
-        assertEquals("after edit", payload.getString("new_text"));
+        assertEquals("after edit", payload.getString("text"));
         assertEquals("after edit", GboardClipboardSnapshotReconciler.getCachedRow(42L).text);
     }
 

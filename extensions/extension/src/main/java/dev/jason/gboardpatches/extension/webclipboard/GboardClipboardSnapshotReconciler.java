@@ -111,28 +111,28 @@ public final class GboardClipboardSnapshotReconciler {
                 }
                 return;
             }
-            Handler handler = mainHandler();
-            Uri uri = clipboardCollectionUri(app);
-            if (installedObserver != null && installedContext != null && installedUri != null) {
-                try {
-                    installedContext.getContentResolver()
-                            .unregisterContentObserver(installedObserver);
-                } catch (Throwable ignored) {
-                    // Best effort.
-                }
-            }
-            ContentObserver observer = new ContentObserver(handler) {
-                @Override
-                public void onChange(boolean selfChange) {
-                    requestReconcile(app, "content-observer");
-                }
-
-                @Override
-                public void onChange(boolean selfChange, Uri changeUri) {
-                    requestReconcile(app, "content-observer");
-                }
-            };
             try {
+                Handler handler = mainHandler();
+                Uri uri = clipboardCollectionUri(app);
+                if (installedObserver != null && installedContext != null && installedUri != null) {
+                    try {
+                        installedContext.getContentResolver()
+                                .unregisterContentObserver(installedObserver);
+                    } catch (Throwable ignored) {
+                        // Best effort.
+                    }
+                }
+                ContentObserver observer = new ContentObserver(handler) {
+                    @Override
+                    public void onChange(boolean selfChange) {
+                        requestReconcile(app, "content-observer");
+                    }
+
+                    @Override
+                    public void onChange(boolean selfChange, Uri changeUri) {
+                        requestReconcile(app, "content-observer");
+                    }
+                };
                 app.getContentResolver().registerContentObserver(uri, true, observer);
                 installedObserver = observer;
                 installedUri = uri;

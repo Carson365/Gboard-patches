@@ -754,7 +754,7 @@ final class GboardClipboardRuntimeSupport {
             dataHandlerDisabledField = declaredField(dataHandlerClass, "f");
             dataHandlerCountField = declaredField(dataHandlerClass, "g");
             adapterContextField = declaredField(adapterClass, "e");
-            adapterRecyclerField = declaredField(adapterClass, "j");
+            adapterRecyclerField = optionalField(adapterClass, "j");
             adapterItemsField = declaredField(adapterClass, "n");
             adapterRecentCountField = declaredField(adapterClass, "o");
             adapterPinnedVisibleCountField = declaredField(adapterClass, "z");
@@ -798,6 +798,16 @@ final class GboardClipboardRuntimeSupport {
             Field field = owner.getDeclaredField(name);
             field.setAccessible(true);
             return field;
+        }
+
+        private static Field optionalField(Class<?> owner, String name) {
+            try {
+                Field field = owner.getDeclaredField(name);
+                field.setAccessible(true);
+                return field;
+            } catch (NoSuchFieldException ignored) {
+                return null;
+            }
         }
 
         private static Method declaredMethod(Class<?> owner, String name,
