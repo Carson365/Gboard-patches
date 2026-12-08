@@ -4,8 +4,10 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.ContentProvider;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
 import android.content.SharedPreferences;
 import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
@@ -243,6 +245,110 @@ public final class GboardWebClipboardCaptureBootstrap {
         } catch (Throwable throwable) {
             logWarn("Failed to capture clipboard provider insert", throwable);
         }
+    }
+
+    public static void beforeClipboardProviderUpdate(
+            Object providerObj,
+            Uri uri,
+            ContentValues values,
+            String selection,
+            String[] selectionArgs) {
+        try {
+            if (!(providerObj instanceof ContentProvider provider) || values == null || uri == null) {
+                return;
+            }
+            Context context = provider.getContext();
+            if (context == null) {
+                return;
+            }
+            Context appCtx = context.getApplicationContext() != null
+                    ? context.getApplicationContext()
+                    : context;
+            if (!U32HubSyncClient.isConfigured(appCtx)) {
+                return;
+            }
+            String newText = values.getAsString("text");
+            if (newText == null || newText.isEmpty()
+                    || U32HubSyncClient.shouldSuppressLocalUpdate(newText)) {
+                return;
+            }
+            Integer sensitiveVal = values.getAsInteger("sensitive");
+            boolean isSensitive = sensitiveVal != null && sensitiveVal != 0;
+            if (isSensitive && !U32HubSyncClient.isSensitiveSyncAllowed(appCtx)) {
+                return;
+            }
+            String oldText = queryExistingTextForUpdate(
+                    provider, appCtx, uri, selection, selectionArgs);
+            if (oldText != null && oldText.equals(newText)) {
+                return;
+            }
+            U32HubSyncClient.pushEditAsync(appCtx, oldText, newText);
+            if (oldText != null && !oldText.isEmpty()) {
+                syncPrimaryClipboardIfMatchingOldText(appCtx, oldText, newText);
+            }
+        } catch (Throwable throwable) {
+            logWarn("Failed to capture clipboard provider update", throwable);
+        }
+    }
+
+    private static String queryExistingTextForUpdate(
+            ContentProvider provider,
+            Context appCtx,
+            Uri uri,
+            String selection,
+            String[] selectionArgs) {
+        try {
+            Uri collectionUri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(appCtx.getPackageName() + ".clipboard_content")
+                    .path("clips")
+                    .build();
+            long rowId = -1L;
+            try {
+                rowId = ContentUris.parseId(uri);
+            } catch (Throwable ignored) {
+                rowId = -1L;
+            }
+            String whereClause;
+            if (rowId >= 0L) {
+                whereClause = "_id = " + rowId
+                        + (selection != null && !selection.isEmpty() ? selection : "");
+            } else {
+                whereClause = selection;
+            }
+            try (Cursor cursor = provider.query(
+                    collectionUri, new String[]{"text"}, whereClause, selectionArgs, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    int idx = cursor.getColumnIndex("text");
+                    if (idx >= 0) {
+                        return cursor.getString(idx);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall back to pushing edited text even if old text cannot be read.
+        }
+        return null;
+    }
+
+    private static void syncPrimaryClipboardIfMatchingOldText(
+            Context appCtx, String oldText, String newText) {
+        new Handler(Looper.getMainLooper()).post(() -> {
+            try {
+                ClipboardManager cm = appCtx.getSystemService(ClipboardManager.class);
+                if (cm == null) {
+                    return;
+                }
+                ClipData clipData = currentClipboardData(cm);
+                CharSequence cur = currentClipboardText(appCtx, clipData);
+                if (cur != null && oldText.equals(cur.toString())) {
+                    U32HubSyncClient.markPrimaryClipUpdate(newText);
+                    cm.setPrimaryClip(ClipData.newPlainText("gboard-edit", newText));
+                }
+            } catch (Throwable ignored) {
+                // Best effort.
+            }
+        });
     }
 
     private static void ensureClipboardListenerInstalled(Context context) {
