@@ -2,6 +2,8 @@ package dev.jason.gboardpatches.extension.webclipboard;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -66,5 +68,132 @@ public final class GboardWebClipboardEditSyncTest {
                 provider, rowUri, unchanged, null, null);
         assertEquals(1, queryCalls.get());
         assertEquals("before edit", cm.getPrimaryClip().getItemAt(0).getText().toString());
+    }
+
+    @Test
+    public void beforeUpdateQueriesRowUriWithoutBrokenSelectionConcatenation() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
+
+        AtomicInteger rowQueries = new AtomicInteger();
+        ContentProvider provider = new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                if (u != null && u.getLastPathSegment() != null
+                        && u.getLastPathSegment().equals("42")) {
+                    rowQueries.incrementAndGet();
+                    assertNull(s);
+                    MatrixCursor c = new MatrixCursor(new String[]{"text"});
+                    c.addRow(new Object[]{"old value"});
+                    return c;
+                }
+                MatrixCursor empty = new MatrixCursor(new String[]{"text"});
+                return empty;
+            }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 0; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 1; }
+        };
+        provider.attachInfo(app, null);
+
+        Uri rowUri = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips/42");
+        ContentValues edited = new ContentValues();
+        edited.put("text", "new value");
+        // Even with a non-null selection, row-URI query must not concatenate into broken SQL.
+        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderUpdate(
+                provider, rowUri, edited, "_id=?", new String[]{"42"});
+        assertEquals(1, rowQueries.get());
+    }
+
+    @Test
+    public void pendingDeleteThenRelatedInsertIsTreatedAsEditCandidate() {
+        U32HubSyncClient.rememberLocalDelete("hello world");
+        assertEquals("hello world",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("hello worlds"));
+        assertNull(U32HubSyncClient.consumePendingDeletedTextForEdit("hello worlds"));
+    }
+
+    @Test
+    public void pendingDeleteThenUnrelatedInsertIsNotAnEditAndKeepsPending() {
+        U32HubSyncClient.rememberLocalDelete("hello world");
+        assertNull(U32HubSyncClient.consumePendingDeletedTextForEdit("zzzz unrelated"));
+        // Pending remains so delayed delete can still fire; related edit still works.
+        assertEquals("hello world",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("hello worlds"));
+    }
+
+    @Test
+    public void looksLikeTextEditRequiresOverlap() {
+        assertTrue(U32HubSyncClient.looksLikeTextEdit("call 555-1212", "call 555-9999"));
+        assertFalse(U32HubSyncClient.looksLikeTextEdit("alpha", "omega"));
+    }
+
+    @Test
+    public void beforeDeleteReadsExistingTextForConfiguredHub() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
+
+        AtomicInteger queryCalls = new AtomicInteger();
+        ContentProvider provider = new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                queryCalls.incrementAndGet();
+                MatrixCursor c = new MatrixCursor(new String[]{"text"});
+                c.addRow(new Object[]{"delete me"});
+                return c;
+            }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 1; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+        };
+        provider.attachInfo(app, null);
+
+        Uri rowUri = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips/7");
+        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderDelete(
+                provider, rowUri, null, null);
+        assertEquals(1, queryCalls.get());
+        // Pending delete remembered for delete→insert edit bridging.
+        assertEquals("delete me",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("delete me now"));
+    }
+
+    @Test
+    public void entityTypeInsertsAreIgnoredByCaptureBootstrap() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
+
+        ContentProvider provider = new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                return null;
+            }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 0; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+        };
+        provider.attachInfo(app, null);
+
+        ContentValues entity = new ContentValues();
+        entity.put("text", "555-1212");
+        entity.put("entity_type", 1);
+        entity.put("sensitive", 0);
+        // Should no-op (entity chip), not throw.
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(provider, entity);
+        assertTrue(true);
     }
 }
