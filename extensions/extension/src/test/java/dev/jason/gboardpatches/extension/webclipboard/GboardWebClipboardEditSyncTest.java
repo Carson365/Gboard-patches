@@ -8,6 +8,7 @@ import android.content.ClipboardManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -33,10 +34,11 @@ public final class GboardWebClipboardEditSyncTest {
     @Test
     public void beforeUpdateSkipsNoOpTextAndHandlesUnconfiguredHubCleanly() {
         Context app = RuntimeEnvironment.getApplication();
-        WebClipboardPreferences.setHubEnabled(app, true);
-        WebClipboardPreferences.setHubUrl(app, "http://127.0.0.1:9");
-        WebClipboardPreferences.setHubToken(app, "tok");
-        WebClipboardPreferences.setHubDevice(app, "phone");
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
 
         ClipboardManager cm = app.getSystemService(ClipboardManager.class);
         cm.setPrimaryClip(ClipData.newPlainText("label", "before edit"));
