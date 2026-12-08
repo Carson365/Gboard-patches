@@ -64,7 +64,13 @@ public final class U32HubSyncClient {
     private static final Object PENDING_DELETE_LOCK = new Object();
     private static final AtomicLong LAST_PULL_AT_MS = new AtomicLong(0L);
     private static final AtomicBoolean SSE_RUNNING = new AtomicBoolean(false);
-    private static final long PENDING_DELETE_EDIT_WINDOW_MS = 750L;
+    /** Window for delete→insert replace-edit bridging. */
+    private static final long PENDING_DELETE_EDIT_WINDOW_MS = 1_200L;
+    /**
+     * Extra delay after the edit window before pushing a hub delete. Must be large enough that
+     * scheduler jitter cannot expire the pending delete before this task runs.
+     */
+    private static final long PENDING_DELETE_PUSH_DELAY_MS = PENDING_DELETE_EDIT_WINDOW_MS + 300L;
     private static volatile String lastPushedSha = "";
     private static volatile long lastPushedAtMs = 0L;
     private static volatile String selfUpdatingSha = "";
@@ -73,6 +79,9 @@ public final class U32HubSyncClient {
     private static volatile long selfDeletingUntilMs = 0L;
     private static volatile String pendingDeletedText = "";
     private static volatile long pendingDeletedUntilMs = 0L;
+    /** Monotonic id so a delayed delete only fires for its own rememberLocalDelete generation. */
+    private static final AtomicLong PENDING_DELETE_GENERATION = new AtomicLong(0L);
+    private static volatile long pendingDeleteGeneration = 0L;
     private static volatile Thread sseThread;
     private static volatile HttpURLConnection activeSseConn;
 
@@ -166,6 +175,7 @@ public final class U32HubSyncClient {
         synchronized (PENDING_DELETE_LOCK) {
             pendingDeletedText = text;
             pendingDeletedUntilMs = SystemClock.elapsedRealtime() + PENDING_DELETE_EDIT_WINDOW_MS;
+            pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
         }
         DEDUPE_TRACKER.remember(text, SystemClock.elapsedRealtime());
     }
@@ -180,20 +190,28 @@ public final class U32HubSyncClient {
         }
         Context app = appCtx(context);
         rememberLocalDelete(text);
+        final long generation;
+        synchronized (PENDING_DELETE_LOCK) {
+            generation = pendingDeleteGeneration;
+        }
         DELETE_SCHEDULER.schedule(() -> {
             boolean stillPending;
             synchronized (PENDING_DELETE_LOCK) {
-                stillPending = text.equals(pendingDeletedText)
-                        && SystemClock.elapsedRealtime() <= pendingDeletedUntilMs + 50L;
+                // Generation match is the source of truth — do NOT require the edit window to
+                // still be open. The previous wall-clock check dropped real deletes when the
+                // scheduler fired even 1ms late.
+                stillPending = generation == pendingDeleteGeneration
+                        && text.equals(pendingDeletedText);
                 if (stillPending) {
                     pendingDeletedText = "";
                     pendingDeletedUntilMs = 0L;
+                    pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
                 }
             }
             if (stillPending) {
                 pushDeleteAsync(app, text);
             }
-        }, PENDING_DELETE_EDIT_WINDOW_MS + 50L, TimeUnit.MILLISECONDS);
+        }, PENDING_DELETE_PUSH_DELAY_MS, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -207,15 +225,18 @@ public final class U32HubSyncClient {
         synchronized (PENDING_DELETE_LOCK) {
             long now = SystemClock.elapsedRealtime();
             String old = pendingDeletedText;
-            if (old == null || old.isEmpty() || now > pendingDeletedUntilMs) {
-                pendingDeletedText = "";
-                pendingDeletedUntilMs = 0L;
+            if (old == null || old.isEmpty()) {
+                return null;
+            }
+            if (now > pendingDeletedUntilMs) {
+                // Edit window expired — leave pending so the delayed hub delete can still fire.
                 return null;
             }
             if (old.equals(newText)) {
                 // Same-text reinsert (pin/reorder): cancel the pending hub delete.
                 pendingDeletedText = "";
                 pendingDeletedUntilMs = 0L;
+                pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
                 return null;
             }
             if (!looksLikeTextEdit(old, newText)) {
@@ -224,6 +245,7 @@ public final class U32HubSyncClient {
             }
             pendingDeletedText = "";
             pendingDeletedUntilMs = 0L;
+            pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
             return old;
         }
     }

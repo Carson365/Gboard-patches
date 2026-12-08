@@ -8,6 +8,7 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
 import android.content.SharedPreferences;
 import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
@@ -21,6 +22,7 @@ import android.view.ViewTreeObserver;
 import android.view.Window;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -28,6 +30,8 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -47,6 +51,9 @@ public final class GboardWebClipboardCaptureBootstrap {
                 thread.setDaemon(true);
                 return thread;
             });
+    /** Recent clip id→text so delete/update can resolve text without re-querying the provider. */
+    private static final Map<Long, String> CLIP_TEXT_BY_ID = new ConcurrentHashMap<>();
+    private static final String GBOARD_CLIPBOARD_DB = "gboard_clipboard.db";
 
     private static volatile Context installedContext;
     private static volatile ClipboardManager installedClipboardManager;
@@ -229,6 +236,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             Integer sensitiveVal = values.getAsInteger("sensitive");
             boolean isSensitive = sensitiveVal != null && sensitiveVal != 0;
             String text = values.getAsString("text");
+            rememberClipIdText(values.getAsLong("_id"), text);
             if (text != null && !text.isEmpty()) {
                 if (!isSensitive || U32HubSyncClient.isSensitiveSyncAllowed(appCtx)) {
                     String replaced = U32HubSyncClient.consumePendingDeletedTextForEdit(text);
@@ -297,6 +305,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (oldText.equals(newText)) {
                 return;
             }
+            rememberClipIdText(resolveClipId(uri, selection, selectionArgs), newText);
             U32HubSyncClient.pushEditAsync(appCtx, oldText, newText);
             syncPrimaryClipboardIfMatchingOldText(appCtx, oldText, newText);
         } catch (Throwable throwable) {
@@ -325,12 +334,16 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
             List<String> texts = queryExistingTextsForDelete(
                     provider, appCtx, uri, selection, selectionArgs);
+            Long deletedId = resolveClipId(uri, selection, selectionArgs);
             if (texts.size() == 1) {
                 String only = texts.get(0);
                 if (only != null && !only.isEmpty()
                         && !U32HubSyncClient.shouldSuppressLocalDelete(only)) {
                     // May be a replace-edit; delay hub delete briefly for a related insert.
                     U32HubSyncClient.scheduleDeleteIfNotEditedAsync(appCtx, only);
+                }
+                if (deletedId != null) {
+                    CLIP_TEXT_BY_ID.remove(deletedId);
                 }
                 return;
             }
@@ -340,6 +353,9 @@ public final class GboardWebClipboardCaptureBootstrap {
                     continue;
                 }
                 U32HubSyncClient.pushDeleteAsync(appCtx, text);
+            }
+            if (deletedId != null) {
+                CLIP_TEXT_BY_ID.remove(deletedId);
             }
         } catch (Throwable throwable) {
             logWarn("Failed to capture clipboard provider delete", throwable);
@@ -373,50 +389,67 @@ public final class GboardWebClipboardCaptureBootstrap {
             String[] selectionArgs) {
         List<String> texts = new ArrayList<>();
         try {
-            Uri collectionUri = clipboardCollectionUri(appCtx);
-            long rowId = -1L;
-            try {
-                rowId = ContentUris.parseId(uri);
-            } catch (Throwable ignored) {
-                rowId = -1L;
-            }
-
-            // Prefer the row URI when present; never concatenate selection onto "_id = N".
-            if (rowId >= 0L) {
-                collectTexts(texts, queryProviderOrResolver(
-                        provider, appCtx, uri, new String[]{"text"}, null, null));
-                if (!texts.isEmpty()) {
+            Long cachedId = resolveClipId(uri, selection, selectionArgs);
+            if (cachedId != null) {
+                String cached = CLIP_TEXT_BY_ID.get(cachedId);
+                if (cached != null && !cached.isEmpty()) {
+                    texts.add(cached);
                     return texts;
                 }
-                collectTexts(texts, queryProviderOrResolver(
+            }
+
+            Uri collectionUri = clipboardCollectionUri(appCtx);
+            long rowId = cachedId != null ? cachedId : -1L;
+
+            // Prefer the row URI when present; never concatenate selection onto "_id = N".
+            // Call provider.query directly — ContentResolver.query from inside a provider method
+            // can deadlock on the same-process provider lock.
+            if (rowId >= 0L) {
+                collectTexts(texts, queryProvider(
+                        provider, uri, new String[]{"text"}, null, null));
+                if (!texts.isEmpty()) {
+                    rememberClipIdText(rowId, texts.get(0));
+                    return texts;
+                }
+                collectTexts(texts, queryProvider(
                         provider,
-                        appCtx,
                         collectionUri,
                         new String[]{"text"},
                         "_id = ?",
                         new String[]{Long.toString(rowId)}));
+                if (!texts.isEmpty()) {
+                    rememberClipIdText(rowId, texts.get(0));
+                    return texts;
+                }
+                collectTextsFromClipboardDb(appCtx, texts, "_id = ?", new String[]{Long.toString(rowId)});
+                if (!texts.isEmpty()) {
+                    rememberClipIdText(rowId, texts.get(0));
+                }
                 return texts;
             }
 
             Uri queryUri = uri.getPath() != null && uri.getPath().contains("clips")
                     ? uri
                     : collectionUri;
-            collectTexts(texts, queryProviderOrResolver(
-                    provider, appCtx, queryUri, new String[]{"text"}, selection, selectionArgs));
+            collectTexts(texts, queryProvider(
+                    provider, queryUri, new String[]{"text"}, selection, selectionArgs));
 
-            // Official Gboard delete uses collection + "_id = ?" — if in-provider query was empty,
-            // one more ContentResolver pass often still sees the row before delete commits.
             if (texts.isEmpty()
                     && selection != null
                     && selectionArgs != null
                     && selectionArgs.length > 0) {
-                collectTexts(texts, queryProviderOrResolver(
+                collectTexts(texts, queryProvider(
                         provider,
-                        appCtx,
                         collectionUri,
                         new String[]{"text"},
                         selection,
                         selectionArgs));
+            }
+            if (texts.isEmpty()
+                    && selection != null
+                    && selectionArgs != null
+                    && selectionArgs.length > 0) {
+                collectTextsFromClipboardDb(appCtx, texts, selection, selectionArgs);
             }
         } catch (Throwable ignored) {
             // Best effort.
@@ -432,26 +465,94 @@ public final class GboardWebClipboardCaptureBootstrap {
                 .build();
     }
 
-    private static Cursor queryProviderOrResolver(
+    private static Cursor queryProvider(
             ContentProvider provider,
-            Context appCtx,
             Uri uri,
             String[] projection,
             String selection,
             String[] selectionArgs) {
         try {
-            Cursor cursor = provider.query(uri, projection, selection, selectionArgs, null);
-            if (cursor != null) {
-                return cursor;
-            }
-        } catch (Throwable ignored) {
-            // Fall through to ContentResolver.
-        }
-        try {
-            return appCtx.getContentResolver().query(uri, projection, selection, selectionArgs, null);
+            return provider.query(uri, projection, selection, selectionArgs, null);
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static void collectTextsFromClipboardDb(
+            Context appCtx,
+            List<String> texts,
+            String selection,
+            String[] selectionArgs) {
+        if (appCtx == null || texts == null) {
+            return;
+        }
+        File dbFile;
+        try {
+            dbFile = appCtx.getDatabasePath(GBOARD_CLIPBOARD_DB);
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (dbFile == null || !dbFile.exists()) {
+            return;
+        }
+        SQLiteDatabase db = null;
+        try {
+            db = SQLiteDatabase.openDatabase(
+                    dbFile.getAbsolutePath(),
+                    null,
+                    SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+            try (Cursor cursor = db.query(
+                    "clips",
+                    new String[]{"text"},
+                    selection,
+                    selectionArgs,
+                    null,
+                    null,
+                    null)) {
+                collectTexts(texts, cursor);
+            }
+        } catch (Throwable ignored) {
+            // Best effort — stock schema/path may differ on exotic forks.
+        } finally {
+            if (db != null) {
+                try {
+                    db.close();
+                } catch (Throwable ignored) {
+                    // Best effort.
+                }
+            }
+        }
+    }
+
+    private static void rememberClipIdText(Long id, String text) {
+        if (id == null || id < 0L || text == null || text.isEmpty()) {
+            return;
+        }
+        CLIP_TEXT_BY_ID.put(id, text);
+    }
+
+    private static Long resolveClipId(Uri uri, String selection, String[] selectionArgs) {
+        if (uri != null) {
+            try {
+                long rowId = ContentUris.parseId(uri);
+                if (rowId >= 0L) {
+                    return rowId;
+                }
+            } catch (Throwable ignored) {
+                // Collection URI — fall through to selection.
+            }
+        }
+        if (selection != null
+                && selectionArgs != null
+                && selectionArgs.length == 1
+                && selection.replace(" ", "").toLowerCase(Locale.US).contains("_id=?")) {
+            try {
+                return Long.parseLong(selectionArgs[0]);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private static void collectTexts(List<String> texts, Cursor cursor) {
@@ -472,24 +573,6 @@ public final class GboardWebClipboardCaptureBootstrap {
         } catch (Throwable ignored) {
             // Best effort.
         }
-    }
-
-    private static String readTextFromCursor(Cursor cursor) {
-        if (cursor == null) {
-            return null;
-        }
-        try (Cursor owned = cursor) {
-            if (owned.moveToFirst()) {
-                int idx = owned.getColumnIndex("text");
-                if (idx >= 0) {
-                    String value = owned.getString(idx);
-                    return value != null && !value.isEmpty() ? value : null;
-                }
-            }
-        } catch (Throwable ignored) {
-            // Best effort.
-        }
-        return null;
     }
 
     private static void syncPrimaryClipboardIfMatchingOldText(
