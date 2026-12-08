@@ -1253,10 +1253,10 @@
     <string name="gboard_patches_hide_long_press_accents_presets_summary">Fill the kept list from one or more common languages</string>
     <string name="gboard_patches_hide_long_press_accents_presets_apply">Apply</string>
     <string name="gboard_patches_bottom_bar_padding_title">Bottom bar padding</string>
-    <string name="gboard_patches_bottom_bar_padding_summary">Adjust Gboard's bottom padding inset independently of Frosted Glass.</string>
+    <string name="gboard_patches_bottom_bar_padding_summary">Adjust Gboard\'s bottom padding inset independently of Frosted Glass.</string>
     <string name="gboard_patches_bottom_bar_padding_section">Layout</string>
     <string name="gboard_patches_bottom_bar_padding_value_title">Bottom padding scale</string>
-    <string name="gboard_patches_bottom_bar_padding_value_summary">Scale bottom padding from 0% (flush) to 100% (stock). The OS dismiss arrow is drawn by SystemUI.</string>
-    <string name="gboard_patches_bottom_bar_padding_custom_title">Custom percentage (0-100%)</string>
+    <string name="gboard_patches_bottom_bar_padding_value_summary" formatted="false">Scale bottom padding from 0% (flush) to 100% (stock). The OS dismiss arrow is drawn by SystemUI.</string>
+    <string name="gboard_patches_bottom_bar_padding_custom_title" formatted="false">Custom percentage (0-100%)</string>
     <string name="gboard_patches_bottom_bar_padding_custom_summary">Enter an exact value between 0 and 100.</string>
 </resources>
