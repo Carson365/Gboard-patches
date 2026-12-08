@@ -76,6 +76,21 @@ private val PROVIDER_INSERT_RUNTIME_CALL =
 private val PROVIDER_INSERT_RUNTIME_ABI = RuntimeAbiCatalog.abi(PROVIDER_INSERT_RUNTIME_CALL)
 private val PROVIDER_INSERT_RUNTIME_DESCRIPTOR = PROVIDER_INSERT_RUNTIME_ABI.reference
 
+private const val PROVIDER_UPDATE_METHOD_NAME = "update"
+private val PROVIDER_UPDATE_PARAMETER_TYPES = listOf(
+    "Landroid/net/Uri;",
+    "Landroid/content/ContentValues;",
+    "Ljava/lang/String;",
+    "[Ljava/lang/String;",
+)
+private const val PROVIDER_UPDATE_RETURN_TYPE = "I"
+private const val PROVIDER_UPDATE_DESCRIPTOR =
+    "$CLIPBOARD_PROVIDER_CLASS->update(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I"
+private val PROVIDER_UPDATE_RUNTIME_CALL =
+    RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_PROVIDER_UPDATE
+private val PROVIDER_UPDATE_RUNTIME_ABI = RuntimeAbiCatalog.abi(PROVIDER_UPDATE_RUNTIME_CALL)
+private val PROVIDER_UPDATE_RUNTIME_DESCRIPTOR = PROVIDER_UPDATE_RUNTIME_ABI.reference
+
 internal val gboardWebClipboardCapturePatch = bytecodePatch(
     description = "在 phr.onCreate() 與 ClipboardContentProvider.insert() 掛上 Web Clipboard capture bootstrap。"
 ) {
@@ -92,6 +107,12 @@ internal val gboardWebClipboardCapturePatch = bytecodePatch(
             providerOwner.methods.toList(),
         )
         providerInsert.applyClipboardProviderInsertCapture()
+
+        val providerUpdate = selectClipboardProviderUpdate(
+            providerOwner,
+            providerOwner.methods.toList(),
+        )
+        providerUpdate.applyClipboardProviderUpdateCapture()
     }
 }
 
@@ -424,6 +445,8 @@ private val CAPTURE_BOOTSTRAP_DELEGATE =
 private const val PROVIDER_RECEIVER_SAVE = "move-object v3, p0"
 private val PROVIDER_INSERT_DELEGATE =
     RuntimeCallEmitter.invoke(PROVIDER_INSERT_RUNTIME_CALL, "v3, p2")
+private val PROVIDER_UPDATE_DELEGATE =
+    RuntimeCallEmitter.invoke(PROVIDER_UPDATE_RUNTIME_CALL, "p0 .. p4")
 
 internal fun selectClipboardProviderInsert(
     owner: MutableClass,
@@ -447,6 +470,73 @@ internal fun selectClipboardProviderInsert(
         "Expected exactly one public final instance $PROVIDER_INSERT_DESCRIPTOR target"
     }
     return matches.single()
+}
+
+internal fun selectClipboardProviderUpdate(
+    owner: MutableClass,
+    methods: List<MutableMethod>,
+): MutableMethod {
+    check(
+        owner.type == CLIPBOARD_PROVIDER_CLASS &&
+            owner.accessFlags == TARGET_CLASS_ACCESS_FLAGS &&
+            owner.superclass == CONTENT_PROVIDER_CLASS,
+    ) {
+        "Expected public $CLIPBOARD_PROVIDER_CLASS to directly extend $CONTENT_PROVIDER_CLASS"
+    }
+    val matches = methods.filter { method ->
+        method.definingClass == CLIPBOARD_PROVIDER_CLASS &&
+            method.name == PROVIDER_UPDATE_METHOD_NAME &&
+            method.parameterTypes == PROVIDER_UPDATE_PARAMETER_TYPES &&
+            method.returnType == PROVIDER_UPDATE_RETURN_TYPE &&
+            method.accessFlags == TARGET_METHOD_ACCESS_FLAGS
+    }
+    check(matches.size == 1) {
+        "Expected exactly one public final instance $PROVIDER_UPDATE_DESCRIPTOR target"
+    }
+    return matches.single()
+}
+
+internal fun MutableMethod.applyClipboardProviderUpdateCapture(): MutableMethod {
+    check(
+        definingClass == CLIPBOARD_PROVIDER_CLASS &&
+            name == PROVIDER_UPDATE_METHOD_NAME &&
+            parameterTypes == PROVIDER_UPDATE_PARAMETER_TYPES &&
+            returnType == PROVIDER_UPDATE_RETURN_TYPE &&
+            accessFlags == TARGET_METHOD_ACCESS_FLAGS,
+    ) {
+        "Refusing non-target Web Clipboard provider method " +
+            "$definingClass->$name(${parameterTypes.joinToString("")})$returnType"
+    }
+    return applyVerified(
+        VerifiedTransformationPlan(
+            targetName = PROVIDER_UPDATE_DESCRIPTOR,
+            classify = MutableMethod::classifyClipboardProviderUpdate,
+            mutate = { method ->
+                method.addInstructions(0, PROVIDER_UPDATE_DELEGATE)
+                method
+            },
+        ),
+    )
+}
+
+private fun MutableMethod.classifyClipboardProviderUpdate(): VerifiedTransformationState {
+    val impl = implementation ?: error("No instructions in $PROVIDER_UPDATE_DESCRIPTOR")
+    val instructions = impl.instructions
+    val runtimeReferences = instructions.filter { instruction ->
+        instruction.isMethodReferenceInClass(CAPTURE_BOOTSTRAP_RUNTIME_CLASS)
+    }
+    return when {
+        runtimeReferences.isEmpty() -> {
+            check(impl.registerCount >= 5 && instructions.isNotEmpty()) {
+                "Unexpected instruction shape in $PROVIDER_UPDATE_DESCRIPTOR"
+            }
+            VerifiedTransformationState.STOCK
+        }
+        runtimeReferences.size == 1 &&
+            instructions.firstOrNull()?.isMethodReference(PROVIDER_UPDATE_RUNTIME_DESCRIPTOR) == true ->
+            VerifiedTransformationState.PATCHED
+        else -> VerifiedTransformationState.MALFORMED
+    }
 }
 
 internal fun MutableMethod.applyClipboardProviderInsertCapture(): MutableMethod {

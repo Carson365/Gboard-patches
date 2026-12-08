@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - u32-hub-sync
+  pull_request:
+    branches:
+      - u32-hub-sync
   workflow_dispatch:
 
 jobs:

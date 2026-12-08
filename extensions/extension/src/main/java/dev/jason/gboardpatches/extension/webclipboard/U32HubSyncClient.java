@@ -3,7 +3,11 @@ package dev.jason.gboardpatches.extension.webclipboard;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.ContentUris;
+import android.content.ContentValues;
 import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.Handler;
@@ -25,6 +29,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -50,6 +56,8 @@ public final class U32HubSyncClient {
     private static final AtomicBoolean SSE_RUNNING = new AtomicBoolean(false);
     private static volatile String lastPushedSha = "";
     private static volatile long lastPushedAtMs = 0L;
+    private static volatile String selfUpdatingSha = "";
+    private static volatile long selfUpdatingUntilMs = 0L;
     private static volatile Thread sseThread;
     private static volatile HttpURLConnection activeSseConn;
 
@@ -105,6 +113,82 @@ public final class U32HubSyncClient {
         return WebClipboardPreferences.isHubEnabled(prefs)
                 && !WebClipboardPreferences.getHubToken(prefs).isEmpty()
                 && !WebClipboardPreferences.getHubUrl(prefs).isEmpty();
+    }
+
+    public static boolean shouldSuppressLocalUpdate(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        String sha = sha256Hex(text);
+        return sha.equals(selfUpdatingSha)
+                && SystemClock.elapsedRealtime() < selfUpdatingUntilMs;
+    }
+
+    public static void markPrimaryClipUpdate(String text) {
+        if (text == null || text.isEmpty()) {
+            return;
+        }
+        String sha = sha256Hex(text);
+        synchronized (PUSH_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            ECHO_SUPPRESSOR.markWebApplied(text, now);
+            lastPushedSha = sha;
+            lastPushedAtMs = now;
+        }
+    }
+
+    public static void pushEditAsync(Context context, String oldText, String newText) {
+        if (context == null || newText == null || newText.isEmpty()) {
+            return;
+        }
+        Context app = appCtx(context);
+        if (!isConfigured(app) || shouldSuppressLocalUpdate(newText)) {
+            return;
+        }
+        String sha = sha256Hex(newText);
+        String oldSha = (oldText != null && !oldText.isEmpty()) ? sha256Hex(oldText) : "";
+        if (sha.equals(oldSha)) {
+            return;
+        }
+        synchronized (PUSH_LOCK) {
+            long now = SystemClock.elapsedRealtime();
+            if (sha.equals(lastPushedSha) && (now - lastPushedAtMs) < 1_500L) {
+                return;
+            }
+            lastPushedSha = sha;
+            lastPushedAtMs = now;
+        }
+
+        IO_EXECUTOR.execute(() -> {
+            try {
+                SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+                String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
+                String token = WebClipboardPreferences.getHubToken(prefs);
+                String device = WebClipboardPreferences.getHubDevice(prefs);
+                if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
+                    return;
+                }
+                JSONObject payload = new JSONObject();
+                payload.put("text", newText);
+                payload.put("old_sha256", oldSha);
+                payload.put("source", device);
+                payload.put("sha256", sha);
+                String resp = httpRequest(hubUrl + "/clip/api/edit", "POST", token,
+                        "application/json; charset=utf-8",
+                        payload.toString().getBytes(StandardCharsets.UTF_8), null, null);
+                if (resp != null) {
+                    JSONObject item = new JSONObject(resp).optJSONObject("item");
+                    if (item != null) {
+                        long tsMs = item.optLong("ts_ms", 0L);
+                        if (tsMs > 0L) {
+                            updateLastTs(prefs, tsMs);
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                logWarn("u32 pushEdit failed", t);
+            }
+        });
     }
 
     public static void pushTextAsync(Context context, String text) {
@@ -267,20 +351,20 @@ public final class U32HubSyncClient {
             JSONArray items = json.optJSONArray("items");
             boolean applied = false;
             if (items != null && items.length() > 0) {
-                for (int i = items.length() - 1; i >= 0; i--) {
+                String lastInboundText = null;
+                for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.optJSONObject(i);
                     if (item == null) {
                         continue;
                     }
-                    if (!device.equals(item.optString("source"))
-                            && "text".equals(item.optString("kind", "text"))) {
-                        String txt = item.optString("text", "");
-                        if (!txt.isEmpty()) {
-                            applyInboundText(app, txt);
-                            applied = true;
-                            break;
-                        }
+                    String txt = applyInboundClipItem(app, device, prefs, item, false);
+                    if (txt != null) {
+                        lastInboundText = txt;
                     }
+                }
+                if (lastInboundText != null) {
+                    applyInboundText(app, lastInboundText);
+                    applied = true;
                 }
                 JSONObject newest = items.optJSONObject(items.length() - 1);
                 if (newest != null && newest.optLong("ts_ms", 0L) > serverTs) {
@@ -374,17 +458,7 @@ public final class U32HubSyncClient {
                         if (line.isEmpty()) {
                             if (dataBuf.length() > 0 && "clip".equals(evType)) {
                                 JSONObject item = new JSONObject(dataBuf.toString());
-                                long tsMs = item.optLong("ts_ms", 0L);
-                                if (tsMs > 0L) {
-                                    updateLastTs(prefs, tsMs);
-                                }
-                                if (!device.equals(item.optString("source"))
-                                        && "text".equals(item.optString("kind", "text"))) {
-                                    String txt = item.optString("text", "");
-                                    if (!txt.isEmpty()) {
-                                        applyInboundText(app, txt);
-                                    }
-                                }
+                                applyInboundClipItem(app, device, prefs, item, true);
                             }
                             dataBuf.setLength(0);
                             evType = "message";
@@ -422,6 +496,80 @@ public final class U32HubSyncClient {
             }
         }
         SSE_RUNNING.set(false);
+    }
+
+    private static String applyInboundClipItem(
+            Context app,
+            String device,
+            SharedPreferences prefs,
+            JSONObject item,
+            boolean setAsPrimary) {
+        if (item == null) {
+            return null;
+        }
+        long tsMs = item.optLong("ts_ms", 0L);
+        if (tsMs > 0L) {
+            updateLastTs(prefs, tsMs);
+        }
+        if (device.equals(item.optString("source"))
+                || !"text".equals(item.optString("kind", "text"))) {
+            return null;
+        }
+        String txt = item.optString("text", "");
+        if (txt.isEmpty()) {
+            return null;
+        }
+        String replacedSha = item.optString("replaced_sha256", "");
+        if (!replacedSha.isEmpty()) {
+            updateLocalGboardClipIfPresent(app, replacedSha, txt);
+        }
+        if (setAsPrimary) {
+            applyInboundText(app, txt);
+        }
+        return txt;
+    }
+
+    private static void updateLocalGboardClipIfPresent(
+            Context app, String replacedSha, String newText) {
+        if (app == null || replacedSha == null || replacedSha.isEmpty()
+                || newText == null || newText.isEmpty()) {
+            return;
+        }
+        try {
+            Uri collectionUri = new Uri.Builder()
+                    .scheme("content")
+                    .authority(app.getPackageName() + ".clipboard_content")
+                    .path("clips")
+                    .build();
+            List<Long> matchingIds = new ArrayList<>();
+            try (Cursor cursor = app.getContentResolver().query(
+                    collectionUri, new String[]{"_id", "text"}, null, null, null)) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex("_id");
+                    int textCol = cursor.getColumnIndex("text");
+                    if (idCol >= 0 && textCol >= 0) {
+                        while (cursor.moveToNext()) {
+                            String rowText = cursor.getString(textCol);
+                            if (rowText != null && replacedSha.equals(sha256Hex(rowText))) {
+                                matchingIds.add(cursor.getLong(idCol));
+                            }
+                        }
+                    }
+                }
+            }
+            if (!matchingIds.isEmpty()) {
+                selfUpdatingSha = sha256Hex(newText);
+                selfUpdatingUntilMs = SystemClock.elapsedRealtime() + ECHO_WINDOW_MS;
+                ContentValues cv = new ContentValues();
+                cv.put("text", newText);
+                for (Long id : matchingIds) {
+                    app.getContentResolver().update(
+                            ContentUris.withAppendedId(collectionUri, id), cv, null, null);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best effort; Android primary clipboard update still delivers the edit.
+        }
     }
 
     private static void applyInboundText(Context app, String text) {

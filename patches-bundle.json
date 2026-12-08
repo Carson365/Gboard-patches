@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-08T04:45:44",
-  "description": "### u32.top Universal Clipboard + Adaptive Pixel Blur Fix (v4.7.0-u32.5)\n\nBuilds on `v4.7.0-u32.4` with major battery savings for the Pixel Tensor blur flicker fix (#58):\n\n* **GPU keepalive sliding scale (`1\u2013120 fps`, default `20 fps`)**: Under **Frosted Glass \u2192 GPU keepalive rate**, slide down to the lowest refresh rate that keeps blur flicker-free on your device. Rates below `120` use seamless ARR frame-rate hints instead of pinning `120 Hz`.\n* **Aggressive idle & system cutbacks (default ON)**: Steps keepalive rate down after `0.8s` without typing, pauses completely (`0 fps` + releases frame-rate vote) after `2.5s` idle while staying ready to resume on the next tap, and turns off cleanly whenever blur strength is `0`, the screen turns off, or the keyboard hides (plus tighter caps under Android Battery Saver).\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.5/patches-4.7.0-u32.5.mpp",
+  "created_at": "2026-12-08T05:59:17",
+  "description": "### u32.top Universal Clipboard Edit Sync (v4.7.0-u32.6)\n\nBuilds on `v4.7.0-u32.5` with bidirectional clipboard edit sync across Gboard, u32.top, and Windows:\n\n* **Clipboard edit sync**: Captures Gboard clipboard provider `update`s and pushes edits to the u32.top hub (`/clip/api/edit`), and applies inbound hub edits back into matching local Gboard clipboard rows plus the Android primary clip.\n* **Loop guards**: Suppresses echo/self-update loops when applying hub or primary-clip updates locally.\n* **CI**: Fixes `GboardWebClipboardEditSyncTest` SharedPreferences setup and runs the u32 Morphe bundle workflow on PRs to `u32-hub-sync`.\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.6/patches-4.7.0-u32.6.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.5"
+  "version": "4.7.0-u32.6"
 }
