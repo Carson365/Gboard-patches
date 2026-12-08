@@ -81,9 +81,8 @@ public final class GboardWebClipboardCaptureBootstrap {
             ensureClipboardListenerInstalled(appContext);
             GboardClipboardSnapshotReconciler.ensureInstalled(appContext);
             ClipboardManager cm = appContext.getSystemService(ClipboardManager.class);
-            U32HubSyncClient.syncOnKeyboardOpenAsync(
+            U32HubSyncClient.onKeyboardShown(
                     appContext, () -> backfillPrimaryClipOnOpen(appContext, cm));
-            U32HubSyncClient.startSseIfEnabled(appContext);
         } catch (Throwable throwable) {
             logWarn("Failed to handle Web Clipboard onWindowShown", throwable);
         }
@@ -92,7 +91,7 @@ public final class GboardWebClipboardCaptureBootstrap {
     public static void onWindowHidden(Object receiver) {
         try {
             windowVisible = false;
-            U32HubSyncClient.stopSse();
+            U32HubSyncClient.onKeyboardHidden();
         } catch (Throwable throwable) {
             logWarn("Failed to handle Web Clipboard onWindowHidden", throwable);
         }

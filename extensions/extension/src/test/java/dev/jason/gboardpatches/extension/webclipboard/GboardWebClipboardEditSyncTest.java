@@ -207,21 +207,24 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
-    public void onWindowShownBypassesPullThrottleAndOnWindowHiddenStopsSse() throws Exception {
+    public void onWindowShownOpensSingleCompactSseWithCursorAndZeroSinceRequests() throws Exception {
         AtomicInteger sinceCalls = new AtomicInteger();
-        CountDownLatch secondSince = new CountDownLatch(2);
+        List<HttpRequest> eventRequests = new CopyOnWriteArrayList<>();
         CountDownLatch sseConnected = new CountDownLatch(1);
         server = new TestHttpServer();
         server.route("/clip/api/since", (req, out) -> {
             sinceCalls.incrementAndGet();
             sendJson(out, 200, "{\"server_ts_ms\":5000,\"items\":[]}");
-            secondSince.countDown();
         });
         server.route("/clip/api/events", (req, out) -> {
+            eventRequests.add(req);
             byte[] header = ("HTTP/1.1 200 OK\r\n"
                     + "Content-Type: text/event-stream\r\n"
                     + "Connection: close\r\n\r\n"
-                    + ": connected\n\n").getBytes(StandardCharsets.UTF_8);
+                    + "id: 4321\n"
+                    + "event: ready\n"
+                    + "data: {\"server_ts_ms\":4321,\"replay_count\":0}\n\n")
+                    .getBytes(StandardCharsets.UTF_8);
             out.write(header);
             out.flush();
             sseConnected.countDown();
@@ -234,20 +237,198 @@ public final class GboardWebClipboardEditSyncTest {
 
         Context app = RuntimeEnvironment.getApplication();
         configureHub(app, "http://127.0.0.1:" + server.port());
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubLastTsMs(prefs, 4321L);
 
         GboardWebClipboardCaptureBootstrap.onWindowShown(app);
         assertTrue(sseConnected.await(5, TimeUnit.SECONDS));
         assertTrue(U32HubSyncClient.isSseRunning());
+        assertEquals(0, sinceCalls.get());
+        assertEquals(1, eventRequests.size());
+        HttpRequest req = eventRequests.get(0);
+        assertEquals("/clip/api/events?since=4321&compact=1", req.fullTarget);
+        assertEquals("4321", req.headers.get("last-event-id"));
+    }
 
-        GboardWebClipboardCaptureBootstrap.onWindowHidden(app);
-        assertFalse(U32HubSyncClient.isSseRunning());
+    @Test
+    public void onWindowHiddenGracePeriodCancelsOnRapidReopenAndClosesAfterExpiry()
+            throws Exception {
+        assertEquals(7_000L, U32HubSyncClient.SSE_CLOSE_GRACE_MS);
 
-        // Immediate reopen within 2.5s must still run /clip/api/since (bypass MIN_PULL_INTERVAL_MS).
+        AtomicInteger sinceCalls = new AtomicInteger();
+        AtomicInteger eventsCalls = new AtomicInteger();
+        CountDownLatch sseReady = new CountDownLatch(1);
+        server = new TestHttpServer();
+        server.route("/clip/api/since", (req, out) -> {
+            sinceCalls.incrementAndGet();
+            sendJson(out, 200, "{\"server_ts_ms\":5000,\"items\":[]}");
+        });
+        server.route("/clip/api/events", (req, out) -> {
+            eventsCalls.incrementAndGet();
+            byte[] header = ("HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: text/event-stream\r\n"
+                    + "Connection: close\r\n\r\n"
+                    + "event: ready\n"
+                    + "data: {\"server_ts_ms\":5000,\"replay_count\":0}\n\n")
+                    .getBytes(StandardCharsets.UTF_8);
+            out.write(header);
+            out.flush();
+            sseReady.countDown();
+            try {
+                Thread.sleep(5000L);
+            } catch (InterruptedException ignored) {
+            }
+        });
+        server.start();
+
+        Context app = RuntimeEnvironment.getApplication();
+        configureHub(app, "http://127.0.0.1:" + server.port());
+
         GboardWebClipboardCaptureBootstrap.onWindowShown(app);
-        assertTrue(secondSince.await(5, TimeUnit.SECONDS));
-        assertEquals(2, sinceCalls.get());
+        assertTrue(sseReady.await(5, TimeUnit.SECONDS));
+        // Give the reader loop a moment to finish parsing `event: ready` and mark stream healthy.
+        Thread.sleep(50L);
+        assertTrue(U32HubSyncClient.isSseRunning());
+
         GboardWebClipboardCaptureBootstrap.onWindowHidden(app);
+        assertTrue(U32HubSyncClient.isSseRunning());
+        assertTrue(U32HubSyncClient.hasPendingSseStopForTests());
+
+        // Reopening within the 7s grace period cancels the delayed close and reuses the warm stream
+        // with zero HTTP requests.
+        GboardWebClipboardCaptureBootstrap.onWindowShown(app);
+        assertFalse(U32HubSyncClient.hasPendingSseStopForTests());
+        assertTrue(U32HubSyncClient.isSseRunning());
+        Thread.sleep(100L);
+        assertEquals(1, eventsCalls.get());
+        assertEquals(0, sinceCalls.get());
+
+        // When the delayed close timer actually fires without a reopen, SSE is stopped cleanly.
+        U32HubSyncClient.scheduleSseStopForTests(40L);
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while (U32HubSyncClient.isSseRunning() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L);
+        }
         assertFalse(U32HubSyncClient.isSseRunning());
+    }
+
+    @Test
+    public void sseReadyReplayCountCoalescesPrimaryClipAndUpdatesCursorAndLiveEvents()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        configureHub(app, "http://127.0.0.1:9");
+
+        InMemoryClipProvider provider = new InMemoryClipProvider();
+        provider.rows.put(10L, "local-to-edit");
+        provider.rows.put(11L, "local-to-delete");
+        Robolectric.buildContentProvider(InMemoryClipProvider.class)
+                .create(app.getPackageName() + ".clipboard_content");
+        InMemoryClipProvider.activeInstance = provider;
+
+        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
+        List<String> primaryClipSequence = new CopyOnWriteArrayList<>();
+        ClipboardManager.OnPrimaryClipChangedListener listener = () -> {
+            ClipData cd = cm.getPrimaryClip();
+            if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
+                primaryClipSequence.add(cd.getItemAt(0).getText().toString());
+            }
+        };
+        cm.addPrimaryClipChangedListener(listener);
+
+        try {
+            CountDownLatch releaseLiveEvents = new CountDownLatch(1);
+            CountDownLatch streamFinished = new CountDownLatch(1);
+            List<HttpRequest> eventRequests = new CopyOnWriteArrayList<>();
+
+            server = new TestHttpServer();
+            server.route("/clip/api/events", (req, out) -> {
+                eventRequests.add(req);
+                String replayStream = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: text/event-stream\r\n"
+                        + "Connection: close\r\n\r\n"
+                        + "id: 2000\n"
+                        + "event: ready\n"
+                        + "data: {\"server_ts_ms\":2500,\"replay_count\":4}\n\n"
+                        + "id: 2501\n"
+                        + "event: clip\n"
+                        + "data: {\"ts_ms\":2100,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"replayed-older\"}\n\n"
+                        + "id: 2502\n"
+                        + "event: edit\n"
+                        + "data: {\"ts_ms\":2200,\"source\":\"desktop\",\"kind\":\"text\",\"replaced_sha256\":\""
+                        + sha256Hex("local-to-edit")
+                        + "\",\"text\":\"local-edited-via-replay\"}\n\n"
+                        + "id: 2503\n"
+                        + "event: delete\n"
+                        + "data: {\"ts_ms\":2300,\"source\":\"desktop\",\"text\":\"local-to-delete\"}\n\n"
+                        + "id: 2600\n"
+                        + "event: clip\n"
+                        + "data: {\"ts_ms\":2600,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"replayed-newest\"}\n\n";
+                out.write(replayStream.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+
+                releaseLiveEvents.await(5, TimeUnit.SECONDS);
+
+                String liveStream = "id: 2700\n"
+                        + "event: clip\n"
+                        + "data: {\"ts_ms\":2700,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"live-suggestion-clip\"}\n\n"
+                        + "id: 2800\n"
+                        + "event: edit\n"
+                        + "data: {\"ts_ms\":2800,\"source\":\"desktop\",\"kind\":\"text\",\"replaced_sha256\":\""
+                        + sha256Hex("local-edited-via-replay")
+                        + "\",\"text\":\"local-edited-live\"}\n\n";
+                out.write(liveStream.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                streamFinished.countDown();
+                try {
+                    Thread.sleep(1000L);
+                } catch (InterruptedException ignored) {
+                }
+            });
+            server.start();
+            configureHub(app, "http://127.0.0.1:" + server.port());
+
+            GboardWebClipboardCaptureBootstrap.onWindowShown(app);
+
+            long deadline = System.currentTimeMillis() + 5_000L;
+            while (System.currentTimeMillis() < deadline) {
+                ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+                if (!primaryClipSequence.isEmpty()
+                        && "local-edited-via-replay".equals(provider.rows.get(10L))) {
+                    break;
+                }
+                Thread.sleep(20L);
+            }
+
+            assertEquals("/clip/api/events?since=0&compact=1", eventRequests.get(0).fullTarget);
+            assertNull(eventRequests.get(0).headers.get("last-event-id"));
+            assertTrue(provider.rows.containsValue("replayed-older"));
+            assertEquals("local-edited-via-replay", provider.rows.get(10L));
+            assertFalse(provider.rows.containsKey(11L));
+            assertEquals(Collections.singletonList("replayed-newest"), primaryClipSequence);
+
+            releaseLiveEvents.countDown();
+            assertTrue(streamFinished.await(5, TimeUnit.SECONDS));
+
+            long liveDeadline = System.currentTimeMillis() + 5_000L;
+            while (System.currentTimeMillis() < liveDeadline) {
+                ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+                if (primaryClipSequence.size() >= 2
+                        && "local-edited-live".equals(provider.rows.get(10L))) {
+                    break;
+                }
+                Thread.sleep(20L);
+            }
+
+            assertEquals(
+                    java.util.Arrays.asList("replayed-newest", "live-suggestion-clip"),
+                    primaryClipSequence);
+            assertEquals("local-edited-live", provider.rows.get(10L));
+            SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+            assertEquals(2800L, WebClipboardPreferences.getHubLastTsMs(prefs));
+            assertEquals(2800L, U32HubSyncClient.getLastKnownServerTsMsForTests());
+        } finally {
+            cm.removePrimaryClipChangedListener(listener);
+        }
     }
 
     @Test
@@ -461,10 +642,14 @@ public final class GboardWebClipboardEditSyncTest {
 
     private static final class HttpRequest {
         final String path;
+        final String fullTarget;
+        final Map<String, String> headers;
         final String body;
 
-        HttpRequest(String path, String body) {
+        HttpRequest(String path, String fullTarget, Map<String, String> headers, String body) {
             this.path = path;
+            this.fullTarget = fullTarget;
+            this.headers = headers;
             this.body = body;
         }
     }
@@ -518,11 +703,17 @@ public final class GboardWebClipboardEditSyncTest {
                 String fullTarget = reqLine.length > 1 ? reqLine[1] : "/";
                 int q = fullTarget.indexOf('?');
                 String path = q >= 0 ? fullTarget.substring(0, q) : fullTarget;
+                Map<String, String> headers = new LinkedHashMap<>();
                 int contentLength = 0;
                 for (int i = 1; i < lines.length; i++) {
-                    String lower = lines[i].toLowerCase(Locale.US);
-                    if (lower.startsWith("content-length:")) {
-                        contentLength = Integer.parseInt(lines[i].substring("content-length:".length()).trim());
+                    int colon = lines[i].indexOf(':');
+                    if (colon > 0) {
+                        String name = lines[i].substring(0, colon).trim().toLowerCase(Locale.US);
+                        String value = lines[i].substring(colon + 1).trim();
+                        headers.put(name, value);
+                        if ("content-length".equals(name)) {
+                            contentLength = Integer.parseInt(value);
+                        }
                     }
                 }
                 String body = "";
@@ -540,7 +731,7 @@ public final class GboardWebClipboardEditSyncTest {
                 }
                 RouteHandler handler = routes.get(path);
                 if (handler != null) {
-                    handler.handle(new HttpRequest(path, body), s.getOutputStream());
+                    handler.handle(new HttpRequest(path, fullTarget, headers, body), s.getOutputStream());
                 } else {
                     sendJson(s.getOutputStream(), 404, "{\"error\":\"not found\"}");
                 }

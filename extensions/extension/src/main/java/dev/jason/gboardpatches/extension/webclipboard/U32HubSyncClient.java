@@ -34,6 +34,9 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -44,6 +47,7 @@ public final class U32HubSyncClient {
     private static final String EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";
     private static final long ECHO_WINDOW_MS = 5_000L;
     private static final long MIN_PULL_INTERVAL_MS = 2_500L;
+    static final long SSE_CLOSE_GRACE_MS = 7_000L;
     private static final int MAX_HUB_SOURCE_LENGTH = 48;
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int READ_TIMEOUT_MS = 8_000;
@@ -55,6 +59,12 @@ public final class U32HubSyncClient {
         t.setDaemon(true);
         return t;
     });
+    private static final ScheduledExecutorService SSE_STOP_SCHEDULER =
+            Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "U32ClipHubSseGrace");
+                t.setDaemon(true);
+                return t;
+            });
     private static final WebClipboardEchoSuppressor ECHO_SUPPRESSOR =
             new WebClipboardEchoSuppressor(ECHO_WINDOW_MS);
     private static final ClipboardHubDedupeTracker DEDUPE_TRACKER = new ClipboardHubDedupeTracker();
@@ -70,8 +80,13 @@ public final class U32HubSyncClient {
     private static volatile long lastPushedAtMs = 0L;
     private static volatile String pendingDeletedText = "";
     private static volatile long pendingDeletedUntilMs = 0L;
+    private static volatile long lastKnownServerTsMs = 0L;
     private static volatile Thread sseThread;
     private static volatile HttpURLConnection activeSseConn;
+    private static volatile boolean sseConnectedHealthy;
+    private static volatile boolean sseConnecting;
+    private static ScheduledFuture<?> pendingSseStop;
+    private static long sseStopGeneration;
 
     private U32HubSyncClient() {
     }
@@ -566,6 +581,10 @@ public final class U32HubSyncClient {
                     || "deleted".equalsIgnoreCase(kind)) {
                 continue;
             }
+            if (!item.optString("replaced_sha256", "").isEmpty()
+                    || item.optBoolean("_is_edit", false)) {
+                continue;
+            }
             if ("text".equals(kind) && !item.optString("text", "").isEmpty()) {
                 lastTextIdx = i;
             }
@@ -623,7 +642,44 @@ public final class U32HubSyncClient {
         return SSE_RUNNING.get();
     }
 
+    public static synchronized void onKeyboardShown(Context context, Runnable backfillIfNoReplay) {
+        cancelScheduledSseStopLocked();
+        if (context == null) {
+            return;
+        }
+        Context app = appCtx(context);
+        if (!isConfigured(app)) {
+            return;
+        }
+        Thread current = sseThread;
+        if (SSE_RUNNING.get() && current != null && current.isAlive()
+                && (sseConnectedHealthy || sseConnecting)) {
+            return;
+        }
+        if (SSE_RUNNING.get()) {
+            stopSseLocked();
+        }
+        startSseLocked(app, backfillIfNoReplay);
+    }
+
+    public static synchronized void onKeyboardHidden() {
+        scheduleSseStopLocked(SSE_CLOSE_GRACE_MS);
+    }
+
+    static synchronized void scheduleSseStopForTests(long delayMs) {
+        scheduleSseStopLocked(delayMs);
+    }
+
+    static synchronized boolean hasPendingSseStopForTests() {
+        return pendingSseStop != null && !pendingSseStop.isDone();
+    }
+
+    static long getLastKnownServerTsMsForTests() {
+        return lastKnownServerTsMs;
+    }
+
     public static synchronized void startSseIfEnabled(Context context) {
+        cancelScheduledSseStopLocked();
         if (context == null) {
             return;
         }
@@ -631,15 +687,54 @@ public final class U32HubSyncClient {
         if (!isConfigured(app) || SSE_RUNNING.get()) {
             return;
         }
+        startSseLocked(app, null);
+    }
+
+    private static void startSseLocked(Context app, Runnable backfillIfNoReplay) {
         SSE_RUNNING.set(true);
-        Thread t = new Thread(() -> runSseLoop(app), "U32ClipHubSSE");
+        sseConnecting = true;
+        sseConnectedHealthy = false;
+        Thread t = new Thread(() -> runSseLoop(app, backfillIfNoReplay), "U32ClipHubSSE");
         t.setDaemon(true);
         sseThread = t;
         t.start();
     }
 
+    private static void scheduleSseStopLocked(long delayMs) {
+        cancelScheduledSseStopLocked();
+        if (!SSE_RUNNING.get()) {
+            return;
+        }
+        final long gen = sseStopGeneration;
+        pendingSseStop = SSE_STOP_SCHEDULER.schedule(() -> {
+            synchronized (U32HubSyncClient.class) {
+                if (gen != sseStopGeneration) {
+                    return;
+                }
+                pendingSseStop = null;
+                stopSseLocked();
+            }
+        }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+    }
+
+    private static void cancelScheduledSseStopLocked() {
+        sseStopGeneration++;
+        ScheduledFuture<?> pending = pendingSseStop;
+        pendingSseStop = null;
+        if (pending != null) {
+            pending.cancel(false);
+        }
+    }
+
     public static synchronized void stopSse() {
+        cancelScheduledSseStopLocked();
+        stopSseLocked();
+    }
+
+    private static void stopSseLocked() {
         SSE_RUNNING.set(false);
+        sseConnecting = false;
+        sseConnectedHealthy = false;
         HttpURLConnection c = activeSseConn;
         activeSseConn = null;
         if (c != null) {
@@ -655,10 +750,12 @@ public final class U32HubSyncClient {
         }
     }
 
-    private static void runSseLoop(Context app) {
+    private static void runSseLoop(Context app, Runnable backfillIfNoReplay) {
         long backoffMs = 2_000L;
+        Runnable pendingNoReplayBackfill = backfillIfNoReplay;
         while (SSE_RUNNING.get()) {
             HttpURLConnection conn = null;
+            List<JSONObject> replayBatch = new ArrayList<>();
             try {
                 SharedPreferences prefs = WebClipboardPreferences.preferences(app);
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
@@ -667,39 +764,101 @@ public final class U32HubSyncClient {
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     break;
                 }
-                conn = (HttpURLConnection) new URL(hubUrl + "/clip/api/events").openConnection();
+                long cursorTs = Math.max(
+                        lastKnownServerTsMs, WebClipboardPreferences.getHubLastTsMs(prefs));
+                String eventsUrl = hubUrl + "/clip/api/events?since=" + cursorTs + "&compact=1";
+                sseConnecting = true;
+                sseConnectedHealthy = false;
+                conn = (HttpURLConnection) new URL(eventsUrl).openConnection();
                 conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 conn.setReadTimeout(30_000);
                 conn.setRequestProperty("Authorization", "Bearer " + token);
                 conn.setRequestProperty("Accept", "text/event-stream");
+                if (cursorTs > 0L) {
+                    conn.setRequestProperty("Last-Event-ID", Long.toString(cursorTs));
+                }
                 activeSseConn = conn;
                 int code = conn.getResponseCode();
                 if (code != 200) {
                     logWarn("u32 SSE /clip/api/events -> " + code, null);
                     throw new IllegalStateException("SSE HTTP " + code);
                 }
+                sseConnecting = false;
+                sseConnectedHealthy = true;
                 backoffMs = 2_000L;
-                pullSinceIfNeededAsync(app, false);
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String evType = "message";
+                    String evId = null;
                     StringBuilder dataBuf = new StringBuilder();
+                    int remainingReplayEvents = 0;
                     String line;
                     while (SSE_RUNNING.get() && (line = reader.readLine()) != null) {
                         if (line.startsWith(":")) {
                             continue;
                         }
                         if (line.isEmpty()) {
+                            if (evId != null && !evId.isEmpty()) {
+                                try {
+                                    long idTs = Long.parseLong(evId);
+                                    if (idTs > 0L) {
+                                        updateLastTs(prefs, idTs);
+                                    }
+                                } catch (NumberFormatException ignored) {
+                                }
+                            }
                             if (dataBuf.length() > 0) {
                                 JSONObject item = new JSONObject(dataBuf.toString());
-                                if ("delete".equals(evType) || "clip_delete".equals(evType)) {
-                                    applyInboundDelete(app, device, prefs, item);
-                                } else if ("clip".equals(evType)) {
-                                    applyInboundClipItem(app, device, prefs, item, true);
+                                if ("ready".equals(evType)) {
+                                    long serverTs = item.optLong("server_ts_ms", 0L);
+                                    if (serverTs > 0L) {
+                                        updateLastTs(prefs, serverTs);
+                                    }
+                                    int replayCount = Math.max(0, item.optInt("replay_count", 0));
+                                    if (replayCount > 0) {
+                                        remainingReplayEvents = replayCount;
+                                        replayBatch.clear();
+                                        pendingNoReplayBackfill = null;
+                                    } else if (pendingNoReplayBackfill != null) {
+                                        Runnable cb = pendingNoReplayBackfill;
+                                        pendingNoReplayBackfill = null;
+                                        try {
+                                            cb.run();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                } else if ("delete".equals(evType)
+                                        || "clip_delete".equals(evType)
+                                        || "clip".equals(evType)
+                                        || "edit".equals(evType)) {
+                                    if (("delete".equals(evType) || "clip_delete".equals(evType))
+                                            && !item.optBoolean("deleted", false)) {
+                                        item.put("deleted", true);
+                                    } else if ("edit".equals(evType)) {
+                                        item.put("_is_edit", true);
+                                    }
+                                    if (remainingReplayEvents > 0) {
+                                        replayBatch.add(item);
+                                        remainingReplayEvents--;
+                                        if (remainingReplayEvents == 0 && !replayBatch.isEmpty()) {
+                                            applySinceBatch(
+                                                    app, device, prefs, new JSONArray(replayBatch));
+                                            replayBatch.clear();
+                                        }
+                                    } else if ("delete".equals(evType)
+                                            || "clip_delete".equals(evType)) {
+                                        applyInboundDelete(app, device, prefs, item);
+                                    } else {
+                                        applyInboundClipItem(
+                                                app, device, prefs, item, !"edit".equals(evType));
+                                    }
                                 }
                             }
                             dataBuf.setLength(0);
                             evType = "message";
+                            evId = null;
+                        } else if (line.startsWith("id:")) {
+                            evId = line.substring(3).trim();
                         } else if (line.startsWith("event:")) {
                             evType = line.substring(6).trim();
                         } else if (line.startsWith("data:")) {
@@ -709,8 +868,23 @@ public final class U32HubSyncClient {
                             dataBuf.append(line.substring(5).trim());
                         }
                     }
+                    if (!replayBatch.isEmpty()) {
+                        applySinceBatch(app, device, prefs, new JSONArray(replayBatch));
+                        replayBatch.clear();
+                    }
                 }
             } catch (Throwable ignored) {
+                if (!replayBatch.isEmpty()) {
+                    try {
+                        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+                        String device = WebClipboardPreferences.getHubDevice(prefs);
+                        applySinceBatch(app, device, prefs, new JSONArray(replayBatch));
+                    } catch (Throwable ignoredFlush) {
+                    }
+                    replayBatch.clear();
+                }
+                sseConnecting = false;
+                sseConnectedHealthy = false;
                 if (!SSE_RUNNING.get()) {
                     break;
                 }
@@ -722,6 +896,8 @@ public final class U32HubSyncClient {
                 }
                 backoffMs = Math.min(backoffMs * 2L, 30_000L);
             } finally {
+                sseConnecting = false;
+                sseConnectedHealthy = false;
                 if (conn != null) {
                     try {
                         conn.disconnect();
@@ -1076,7 +1252,13 @@ public final class U32HubSyncClient {
     }
 
     private static void updateLastTs(SharedPreferences prefs, long tsMs) {
-        if (prefs == null || tsMs <= 0L) {
+        if (tsMs <= 0L) {
+            return;
+        }
+        if (tsMs > lastKnownServerTsMs) {
+            lastKnownServerTsMs = tsMs;
+        }
+        if (prefs == null) {
             return;
         }
         long cur = WebClipboardPreferences.getHubLastTsMs(prefs);
@@ -1107,6 +1289,7 @@ public final class U32HubSyncClient {
 
     static void clearForTests() {
         stopSse();
+        lastKnownServerTsMs = 0L;
         SELF_SUPPRESSED_SHAS.clear();
         ECHO_SUPPRESSOR.clearWebApplied();
         DEDUPE_TRACKER.clear();
