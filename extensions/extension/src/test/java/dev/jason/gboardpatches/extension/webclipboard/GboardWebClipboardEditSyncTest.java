@@ -14,6 +14,7 @@ import android.content.SharedPreferences;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -25,6 +26,11 @@ import org.robolectric.annotation.ConscryptMode;
 @Config(sdk = 33, manifest = Config.NONE)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 public final class GboardWebClipboardEditSyncTest {
+    @Before
+    public void clearClipTextCache() {
+        GboardWebClipboardCaptureBootstrap.clearClipTextCacheForTests();
+    }
+
     @Test
     public void selfUpdateAndPrimaryClipGuardsPreventLoops() {
         U32HubSyncClient.markPrimaryClipUpdate("edited text");

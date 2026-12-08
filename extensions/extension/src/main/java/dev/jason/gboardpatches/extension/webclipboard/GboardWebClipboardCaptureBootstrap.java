@@ -381,6 +381,11 @@ public final class GboardWebClipboardCaptureBootstrap {
         return queryExistingTexts(provider, appCtx, uri, selection, selectionArgs);
     }
 
+    /** Clears the in-memory id→text cache (unit tests only). */
+    public static void clearClipTextCacheForTests() {
+        CLIP_TEXT_BY_ID.clear();
+    }
+
     private static List<String> queryExistingTexts(
             ContentProvider provider,
             Context appCtx,
@@ -389,9 +394,11 @@ public final class GboardWebClipboardCaptureBootstrap {
             String[] selectionArgs) {
         List<String> texts = new ArrayList<>();
         try {
-            Long cachedId = resolveClipId(uri, selection, selectionArgs);
-            if (cachedId != null) {
-                String cached = CLIP_TEXT_BY_ID.get(cachedId);
+            Long rowIdFromUri = parseRowIdFromUri(uri);
+            Long rowIdFromSelection = parseRowIdFromSelection(selection, selectionArgs);
+            Long cacheId = rowIdFromUri != null ? rowIdFromUri : rowIdFromSelection;
+            if (cacheId != null) {
+                String cached = CLIP_TEXT_BY_ID.get(cacheId);
                 if (cached != null && !cached.isEmpty()) {
                     texts.add(cached);
                     return texts;
@@ -399,16 +406,15 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
 
             Uri collectionUri = clipboardCollectionUri(appCtx);
-            long rowId = cachedId != null ? cachedId : -1L;
 
             // Prefer the row URI when present; never concatenate selection onto "_id = N".
             // Call provider.query directly — ContentResolver.query from inside a provider method
             // can deadlock on the same-process provider lock.
-            if (rowId >= 0L) {
+            if (rowIdFromUri != null) {
                 collectTexts(texts, queryProvider(
                         provider, uri, new String[]{"text"}, null, null));
                 if (!texts.isEmpty()) {
-                    rememberClipIdText(rowId, texts.get(0));
+                    rememberClipIdText(rowIdFromUri, texts.get(0));
                     return texts;
                 }
                 collectTexts(texts, queryProvider(
@@ -416,14 +422,39 @@ public final class GboardWebClipboardCaptureBootstrap {
                         collectionUri,
                         new String[]{"text"},
                         "_id = ?",
-                        new String[]{Long.toString(rowId)}));
+                        new String[]{Long.toString(rowIdFromUri)}));
                 if (!texts.isEmpty()) {
-                    rememberClipIdText(rowId, texts.get(0));
+                    rememberClipIdText(rowIdFromUri, texts.get(0));
                     return texts;
                 }
-                collectTextsFromClipboardDb(appCtx, texts, "_id = ?", new String[]{Long.toString(rowId)});
+                collectTextsFromClipboardDb(
+                        appCtx, texts, "_id = ?", new String[]{Long.toString(rowIdFromUri)});
                 if (!texts.isEmpty()) {
-                    rememberClipIdText(rowId, texts.get(0));
+                    rememberClipIdText(rowIdFromUri, texts.get(0));
+                }
+                return texts;
+            }
+
+            // Official Gboard delete: collection URI + "_id = ?" (no row id in the URI).
+            if (selection != null && selectionArgs != null && selectionArgs.length > 0) {
+                Uri queryUri = uri.getPath() != null && uri.getPath().contains("clips")
+                        ? uri
+                        : collectionUri;
+                collectTexts(texts, queryProvider(
+                        provider, queryUri, new String[]{"text"}, selection, selectionArgs));
+                if (texts.isEmpty() && queryUri != collectionUri) {
+                    collectTexts(texts, queryProvider(
+                            provider,
+                            collectionUri,
+                            new String[]{"text"},
+                            selection,
+                            selectionArgs));
+                }
+                if (texts.isEmpty()) {
+                    collectTextsFromClipboardDb(appCtx, texts, selection, selectionArgs);
+                }
+                if (!texts.isEmpty() && rowIdFromSelection != null) {
+                    rememberClipIdText(rowIdFromSelection, texts.get(0));
                 }
                 return texts;
             }
@@ -432,25 +463,7 @@ public final class GboardWebClipboardCaptureBootstrap {
                     ? uri
                     : collectionUri;
             collectTexts(texts, queryProvider(
-                    provider, queryUri, new String[]{"text"}, selection, selectionArgs));
-
-            if (texts.isEmpty()
-                    && selection != null
-                    && selectionArgs != null
-                    && selectionArgs.length > 0) {
-                collectTexts(texts, queryProvider(
-                        provider,
-                        collectionUri,
-                        new String[]{"text"},
-                        selection,
-                        selectionArgs));
-            }
-            if (texts.isEmpty()
-                    && selection != null
-                    && selectionArgs != null
-                    && selectionArgs.length > 0) {
-                collectTextsFromClipboardDb(appCtx, texts, selection, selectionArgs);
-            }
+                    provider, queryUri, new String[]{"text"}, null, null));
         } catch (Throwable ignored) {
             // Best effort.
         }
@@ -532,27 +545,34 @@ public final class GboardWebClipboardCaptureBootstrap {
     }
 
     private static Long resolveClipId(Uri uri, String selection, String[] selectionArgs) {
-        if (uri != null) {
-            try {
-                long rowId = ContentUris.parseId(uri);
-                if (rowId >= 0L) {
-                    return rowId;
-                }
-            } catch (Throwable ignored) {
-                // Collection URI — fall through to selection.
-            }
+        Long fromUri = parseRowIdFromUri(uri);
+        return fromUri != null ? fromUri : parseRowIdFromSelection(selection, selectionArgs);
+    }
+
+    private static Long parseRowIdFromUri(Uri uri) {
+        if (uri == null) {
+            return null;
         }
-        if (selection != null
-                && selectionArgs != null
-                && selectionArgs.length == 1
-                && selection.replace(" ", "").toLowerCase(Locale.US).contains("_id=?")) {
-            try {
-                return Long.parseLong(selectionArgs[0]);
-            } catch (Throwable ignored) {
-                return null;
-            }
+        try {
+            long rowId = ContentUris.parseId(uri);
+            return rowId >= 0L ? rowId : null;
+        } catch (Throwable ignored) {
+            return null;
         }
-        return null;
+    }
+
+    private static Long parseRowIdFromSelection(String selection, String[] selectionArgs) {
+        if (selection == null
+                || selectionArgs == null
+                || selectionArgs.length != 1
+                || !selection.replace(" ", "").toLowerCase(Locale.US).contains("_id=?")) {
+            return null;
+        }
+        try {
+            return Long.parseLong(selectionArgs[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void collectTexts(List<String> texts, Cursor cursor) {
