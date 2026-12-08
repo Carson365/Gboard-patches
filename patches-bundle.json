@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-08T05:59:17",
-  "description": "### u32.top Universal Clipboard Edit Sync (v4.7.0-u32.6)\n\nBuilds on `v4.7.0-u32.5` with bidirectional clipboard edit sync across Gboard, u32.top, and Windows:\n\n* **Clipboard edit sync**: Captures Gboard clipboard provider `update`s and pushes edits to the u32.top hub (`/clip/api/edit`), and applies inbound hub edits back into matching local Gboard clipboard rows plus the Android primary clip.\n* **Loop guards**: Suppresses echo/self-update loops when applying hub or primary-clip updates locally.\n* **CI**: Fixes `GboardWebClipboardEditSyncTest` SharedPreferences setup and runs the u32 Morphe bundle workflow on PRs to `u32-hub-sync`.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.6/patches-4.7.0-u32.6.mpp",
+  "created_at": "2026-12-08T07:05:07",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.7)\n\nBuilds on `v4.7.0-u32.6` with end-to-end clipboard create/edit/delete sync fixes across Gboard, u32.top, and Windows:\n\n* **Dedupe / extracted chips**: Skips Gboard `entity_type` chip inserts and suppresses short entity-like substrings (phone/email/url/number) of a recently synced parent so extracted content is not pushed as separate hub entries.\n* **Gboard → u32 edits**: Repairs clipboard provider update old-text lookup so local edits call `/clip/api/edit` with a real `old_sha256` instead of unlinking as new pushes; primary-clip echo uses the web-clipboard label.\n* **Delete sync**: Hooks `ClipboardContentProvider.delete` to `POST /clip/api/delete` and applies inbound hub delete SSE/`since` tombstones locally (pairs with the deployed u32 hub delete API).\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.7/patches-4.7.0-u32.7.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.6"
+  "version": "4.7.0-u32.7"
 }
