@@ -156,6 +156,34 @@ public final class GboardClipboardSnapshotReconcilerTest {
                 U32HubSyncClient.consumePendingDeletedTextForEdit("wake only target x"));
     }
 
+    @Test
+    public void selectionParserResolvesIdEqualsArgsLiteralAndInClause() {
+        putRow(10L, "ten");
+        putRow(20L, "twenty");
+        putRow(30L, "thirty");
+        GboardClipboardSnapshotReconciler.reconcileNow(
+                RuntimeEnvironment.getApplication(), "seed-selection");
+
+        Map<Long, GboardClipboardSnapshotReconciler.ClipRow> byArg =
+                GboardClipboardSnapshotReconciler.findCachedRowsBySelection(
+                        "_id = ?", new String[]{"20"});
+        assertEquals(1, byArg.size());
+        assertEquals("twenty", byArg.get(20L).text);
+
+        Map<Long, GboardClipboardSnapshotReconciler.ClipRow> byLiteral =
+                GboardClipboardSnapshotReconciler.findCachedRowsBySelection(
+                        "_id = 10", null);
+        assertEquals(1, byLiteral.size());
+        assertEquals("ten", byLiteral.get(10L).text);
+
+        Map<Long, GboardClipboardSnapshotReconciler.ClipRow> byIn =
+                GboardClipboardSnapshotReconciler.findCachedRowsBySelection(
+                        "_id IN (?, 30)", new String[]{"10"});
+        assertEquals(2, byIn.size());
+        assertEquals("ten", byIn.get(10L).text);
+        assertEquals("thirty", byIn.get(30L).text);
+    }
+
     private void putRow(long id, String text) {
         Map<Long, GboardClipboardSnapshotReconciler.ClipRow> rows =
                 new LinkedHashMap<>(liveRows.get());
