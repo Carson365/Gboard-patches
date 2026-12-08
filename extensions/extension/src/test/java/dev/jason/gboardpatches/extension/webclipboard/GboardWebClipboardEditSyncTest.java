@@ -168,6 +168,42 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
+    public void beforeDeleteReadsCollectionSelectionViaProviderQuery() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
+
+        AtomicInteger queryCalls = new AtomicInteger();
+        ContentProvider provider = new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                queryCalls.incrementAndGet();
+                // Official Gboard delete uses collection URI + "_id = ?".
+                assertEquals("_id = ?", s);
+                assertEquals("9", a[0]);
+                MatrixCursor c = new MatrixCursor(new String[]{"text"});
+                c.addRow(new Object[]{"collection delete me"});
+                return c;
+            }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 1; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+        };
+        provider.attachInfo(app, null);
+
+        Uri collection = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips");
+        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderDelete(
+                provider, collection, "_id = ?", new String[]{"9"});
+        assertEquals(1, queryCalls.get());
+        assertEquals("collection delete me",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("collection delete me now"));
+    }
+
+    @Test
     public void entityTypeInsertsAreIgnoredByCaptureBootstrap() {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);

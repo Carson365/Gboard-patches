@@ -373,11 +373,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             String[] selectionArgs) {
         List<String> texts = new ArrayList<>();
         try {
-            Uri collectionUri = new Uri.Builder()
-                    .scheme("content")
-                    .authority(appCtx.getPackageName() + ".clipboard_content")
-                    .path("clips")
-                    .build();
+            Uri collectionUri = clipboardCollectionUri(appCtx);
             long rowId = -1L;
             try {
                 rowId = ContentUris.parseId(uri);
@@ -387,49 +383,95 @@ public final class GboardWebClipboardCaptureBootstrap {
 
             // Prefer the row URI when present; never concatenate selection onto "_id = N".
             if (rowId >= 0L) {
-                String fromRow = readTextFromCursor(
-                        provider.query(uri, new String[]{"text"}, null, null, null));
-                if (fromRow != null) {
-                    texts.add(fromRow);
+                collectTexts(texts, queryProviderOrResolver(
+                        provider, appCtx, uri, new String[]{"text"}, null, null));
+                if (!texts.isEmpty()) {
                     return texts;
                 }
-                String fromCollection = readTextFromCursor(
-                        provider.query(
-                                collectionUri,
-                                new String[]{"text"},
-                                "_id = ?",
-                                new String[]{Long.toString(rowId)},
-                                null));
-                if (fromCollection != null) {
-                    texts.add(fromCollection);
-                }
+                collectTexts(texts, queryProviderOrResolver(
+                        provider,
+                        appCtx,
+                        collectionUri,
+                        new String[]{"text"},
+                        "_id = ?",
+                        new String[]{Long.toString(rowId)}));
                 return texts;
             }
 
-            try (Cursor cursor = provider.query(
-                    uri.getPath() != null && uri.getPath().contains("clips")
-                            ? uri
-                            : collectionUri,
-                    new String[]{"text"},
-                    selection,
-                    selectionArgs,
-                    null)) {
-                if (cursor != null) {
-                    int idx = cursor.getColumnIndex("text");
-                    if (idx >= 0) {
-                        while (cursor.moveToNext()) {
-                            String value = cursor.getString(idx);
-                            if (value != null && !value.isEmpty()) {
-                                texts.add(value);
-                            }
-                        }
-                    }
-                }
+            Uri queryUri = uri.getPath() != null && uri.getPath().contains("clips")
+                    ? uri
+                    : collectionUri;
+            collectTexts(texts, queryProviderOrResolver(
+                    provider, appCtx, queryUri, new String[]{"text"}, selection, selectionArgs));
+
+            // Official Gboard delete uses collection + "_id = ?" — if in-provider query was empty,
+            // one more ContentResolver pass often still sees the row before delete commits.
+            if (texts.isEmpty()
+                    && selection != null
+                    && selectionArgs != null
+                    && selectionArgs.length > 0) {
+                collectTexts(texts, queryProviderOrResolver(
+                        provider,
+                        appCtx,
+                        collectionUri,
+                        new String[]{"text"},
+                        selection,
+                        selectionArgs));
             }
         } catch (Throwable ignored) {
             // Best effort.
         }
         return texts;
+    }
+
+    private static Uri clipboardCollectionUri(Context appCtx) {
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(appCtx.getPackageName() + ".clipboard_content")
+                .path("clips")
+                .build();
+    }
+
+    private static Cursor queryProviderOrResolver(
+            ContentProvider provider,
+            Context appCtx,
+            Uri uri,
+            String[] projection,
+            String selection,
+            String[] selectionArgs) {
+        try {
+            Cursor cursor = provider.query(uri, projection, selection, selectionArgs, null);
+            if (cursor != null) {
+                return cursor;
+            }
+        } catch (Throwable ignored) {
+            // Fall through to ContentResolver.
+        }
+        try {
+            return appCtx.getContentResolver().query(uri, projection, selection, selectionArgs, null);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void collectTexts(List<String> texts, Cursor cursor) {
+        if (cursor == null) {
+            return;
+        }
+        try (Cursor owned = cursor) {
+            int idx = owned.getColumnIndex("text");
+            if (idx < 0) {
+                return;
+            }
+            while (owned.moveToNext()) {
+                String value = owned.getString(idx);
+                if (value != null && !value.isEmpty()) {
+                    texts.add(value);
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best effort.
+        }
     }
 
     private static String readTextFromCursor(Cursor cursor) {
