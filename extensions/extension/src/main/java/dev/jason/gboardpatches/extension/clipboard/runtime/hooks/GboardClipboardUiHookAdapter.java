@@ -1,8 +1,10 @@
 package dev.jason.gboardpatches.extension.clipboard;
 
 import android.content.Context;
-import dev.jason.gboardpatches.extension.webclipboard.U32HubSyncClient;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
+import android.view.View;
 import android.widget.TextView;
 
 import java.lang.ref.WeakReference;
@@ -26,6 +28,7 @@ final class GboardClipboardUiHookAdapter {
     private final GboardClipboardCardPreviewFeature cardPreviewFeature;
     private final GboardClipboardSensitiveContentFeature sensitiveContentFeature;
     private final GboardClipboardLoaderHookAdapter loaderHookAdapter;
+    private volatile WeakReference<Object> activeAdapterRef = new WeakReference<>(null);
 
     GboardClipboardUiHookAdapter(GboardClipboardRuntimeSupport support,
             GboardClipboardMaxCountFeature maxCountFeature,
@@ -56,12 +59,12 @@ final class GboardClipboardUiHookAdapter {
             if (receiver == null) {
                 return;
             }
+            activeAdapterRef = new WeakReference<>(receiver);
             support.registerContextFromReceiver(receiver);
             if (!support.isClipboardEnabled()) {
                 return;
             }
             enforceAdapterTrim(receiver);
-            U32HubSyncClient.pullSinceIfNeededAsync(support.applicationContext(), false);
         });
     }
 
@@ -71,9 +74,51 @@ final class GboardClipboardUiHookAdapter {
             if (receiver == null) {
                 return;
             }
+            activeAdapterRef = new WeakReference<>(receiver);
             support.registerContextFromReceiver(receiver);
             bindClipboardMetadataLabel(receiver, holderObject, position);
         });
+    }
+
+    void reloadVisibleAdapterIfAttached() {
+        Runnable reload = () -> support.runSafely("reload visible clipboard adapter", () -> {
+            Object adapter = activeAdapterRef.get();
+            if (adapter == null) {
+                return;
+            }
+            GboardClipboardRuntimeSupport.ReflectionHandles handles =
+                    support.reflectionHandles(adapter.getClass().getClassLoader());
+            if (handles.adapterRecyclerField == null) {
+                return;
+            }
+            Object recycler = handles.adapterRecyclerField.get(adapter);
+            if (!(recycler instanceof View view) || !view.isAttachedToWindow()) {
+                return;
+            }
+            Context context = support.adapterContext(handles, adapter);
+            if (context == null) {
+                return;
+            }
+            List<Object> items = adapterItems(handles, adapter);
+            if (items == null) {
+                return;
+            }
+            GboardClipboardRuntimeSupport.LoaderAssembly assembly =
+                    loaderHookAdapter.buildAssemblyForContext(handles, context);
+            if (assembly == null) {
+                return;
+            }
+            items.clear();
+            items.addAll(assembly.result);
+            handles.adapterRecentCountField.setInt(adapter, assembly.visibleRecentCount);
+            handles.adapterPinnedVisibleCountField.setInt(adapter, assembly.visiblePinnedCount);
+            handles.adapterRefreshMethod.invoke(adapter);
+        });
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            reload.run();
+        } else {
+            new Handler(Looper.getMainLooper()).post(reload);
+        }
     }
 
     void onCountdownTick(GboardClipboardRuntimeSupport.CountdownBinding binding) {

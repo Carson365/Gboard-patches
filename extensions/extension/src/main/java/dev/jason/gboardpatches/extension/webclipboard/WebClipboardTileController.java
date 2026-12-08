@@ -61,8 +61,8 @@ public final class WebClipboardTileController {
                 if (!WebClipboardPreferences.isHubEnabled(preferences)) {
                     WebClipboardPreferences.setHubEnabled(preferences, true);
                 }
+                GboardClipboardSnapshotReconciler.ensureInstalled(appContext);
                 ClipboardSyncService.startOrUpdate(appContext);
-                U32HubSyncClient.startSseIfEnabled(appContext);
             } else {
                 U32HubSyncClient.stopSse();
                 ClipboardSyncService.requestStop(appContext);

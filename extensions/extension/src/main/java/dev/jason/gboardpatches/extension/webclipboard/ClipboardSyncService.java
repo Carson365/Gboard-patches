@@ -63,8 +63,6 @@ public final class ClipboardSyncService extends Service {
 
     private final Object incomingImageFileLock = new Object();
 
-    private ClipboardManager serviceClipboardManager;
-    private ClipboardManager.OnPrimaryClipChangedListener serviceClipboardListener;
     private boolean foregroundRefused;
     private ClipboardSyncWebPortal webPortal;
     private int currentPortalPort;
@@ -184,7 +182,6 @@ public final class ClipboardSyncService extends Service {
                 return;
             }
             WebClipboardTileController.markRuntimeActive(this, false);
-            registerClipboardListener();
             refreshWebPortal();
         } catch (Throwable throwable) {
             Log.w(TAG, "Web Clipboard service onCreate failed", throwable);
@@ -254,7 +251,6 @@ public final class ClipboardSyncService extends Service {
             if (activeService == this) {
                 activeService = null;
             }
-            unregisterClipboardListener();
             clipboardPublishExecutor.shutdownNow();
             U32HubSyncClient.stopSse();
             WebClipboardTileController.markRuntimeActive(this, false);
@@ -292,9 +288,7 @@ public final class ClipboardSyncService extends Service {
             return;
         }
         WebClipboardTileController.markRuntimeActive(this, true);
-        U32HubSyncClient.startSseIfEnabled(this);
-        U32HubSyncClient.pullSinceIfNeededAsync(this, false);
-        updateNotification("Syncing live with " + WebClipboardPreferences.getHubUrl(preferences));
+        updateNotification("Ready for " + WebClipboardPreferences.getHubUrl(preferences));
         WebClipboardTileController.requestTileRefresh(this);
     }
 
@@ -377,67 +371,11 @@ public final class ClipboardSyncService extends Service {
         WebClipboardTileController.markRuntimeActive(this, false);
     }
 
-    private void registerClipboardListener() {
-        ClipboardManager clipboardManager = getSystemService(ClipboardManager.class);
-        if (clipboardManager == null) {
-            return;
-        }
-        ClipboardManager.OnPrimaryClipChangedListener listener = () -> {
-            try {
-                ClipData clipData = currentPrimaryClip(clipboardManager);
-                if (clipData == null || isWebClipboardEcho(clipData) || U32HubSyncClient.shouldSkipClip(this, clipData)) {
-                    return;
-                }
-                Uri imageUri = extractImageClipUri(clipData);
-                if (imageUri != null) {
-                    String mimeType = resolveImageClipMimeType(clipData, imageUri);
-                    byte[] bytes = readUriBytesBounded(imageUri, WebClipboardMediaStore.MAX_IMAGE_BYTES);
-                    if (bytes != null && bytes.length > 0) {
-                        String detected = WebClipboardMediaStore.detectMimeType(bytes, mimeType);
-                        if (detected != null) {
-                            U32HubSyncClient.pushImageAsync(this, bytes, detected, imageUri.getLastPathSegment());
-                        }
-                    }
-                    return;
-                }
-                CharSequence currentText = currentClipboardText(clipboardManager);
-                if (currentText != null && currentText.length() > 0) {
-                    U32HubSyncClient.pushTextAsync(this, currentText.toString());
-                }
-            } catch (Throwable throwable) {
-                Log.w(TAG, LOG_PREFIX + " clipboard listener callback failed", throwable);
-            }
-        };
-        try {
-            clipboardManager.addPrimaryClipChangedListener(listener);
-            serviceClipboardManager = clipboardManager;
-            serviceClipboardListener = listener;
-        } catch (Throwable throwable) {
-            Log.w(TAG, "Failed to register clipboard listener", throwable);
-        }
-    }
-
-    private void unregisterClipboardListener() {
-        if (serviceClipboardManager == null || serviceClipboardListener == null) {
-            return;
-        }
-        try {
-            serviceClipboardManager.removePrimaryClipChangedListener(serviceClipboardListener);
-        } catch (Throwable ignored) {
-            // Best effort.
-        }
-        serviceClipboardManager = null;
-        serviceClipboardListener = null;
-    }
-
     private void applyWebClipboardToPhone(String text) {
         if (!hasClipboardText(text)) {
             return;
         }
-        ClipboardManager clipboardManager = serviceClipboardManager;
-        if (clipboardManager == null) {
-            clipboardManager = getSystemService(ClipboardManager.class);
-        }
+        ClipboardManager clipboardManager = getSystemService(ClipboardManager.class);
         if (clipboardManager == null) {
             return;
         }
@@ -464,10 +402,7 @@ public final class ClipboardSyncService extends Service {
         if (resolvedMime == null) {
             throw new IllegalArgumentException("Unsupported clipboard image type");
         }
-        ClipboardManager clipboardManager = serviceClipboardManager;
-        if (clipboardManager == null) {
-            clipboardManager = getSystemService(ClipboardManager.class);
-        }
+        ClipboardManager clipboardManager = getSystemService(ClipboardManager.class);
         if (clipboardManager == null) {
             throw new IllegalStateException("ClipboardManager unavailable");
         }
@@ -590,10 +525,7 @@ public final class ClipboardSyncService extends Service {
         if (portal == null) {
             return;
         }
-        ClipboardManager clipboardManager = serviceClipboardManager;
-        if (clipboardManager == null) {
-            clipboardManager = getSystemService(ClipboardManager.class);
-        }
+        ClipboardManager clipboardManager = getSystemService(ClipboardManager.class);
         if (clipboardManager == null) {
             return;
         }

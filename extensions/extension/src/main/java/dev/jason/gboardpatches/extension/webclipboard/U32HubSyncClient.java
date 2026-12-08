@@ -6,10 +6,9 @@ import android.content.ClipboardManager;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
-import android.content.SharedPreferences;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
@@ -31,59 +30,63 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+
+import dev.jason.gboardpatches.extension.clipboard.GboardClipboardRuntime;
 
 public final class U32HubSyncClient {
     private static final String TAG = "GboardWebClipboard";
     private static final String EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE";
     private static final long ECHO_WINDOW_MS = 5_000L;
     private static final long MIN_PULL_INTERVAL_MS = 2_500L;
+    static final long SSE_CLOSE_GRACE_MS = 7_000L;
+    private static final int MAX_HUB_SOURCE_LENGTH = 48;
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int READ_TIMEOUT_MS = 8_000;
+    private static final int MAX_ERROR_BODY_BYTES = 512;
+    private static final int MAX_ERROR_BODY_LOG_CHARS = 256;
 
     private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "U32ClipHubIO");
         t.setDaemon(true);
         return t;
     });
-    private static final ScheduledExecutorService DELETE_SCHEDULER =
+    private static final ScheduledExecutorService SSE_STOP_SCHEDULER =
             Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "U32ClipHubDeleteDelay");
+                Thread t = new Thread(r, "U32ClipHubSseGrace");
                 t.setDaemon(true);
                 return t;
             });
     private static final WebClipboardEchoSuppressor ECHO_SUPPRESSOR =
             new WebClipboardEchoSuppressor(ECHO_WINDOW_MS);
     private static final ClipboardHubDedupeTracker DEDUPE_TRACKER = new ClipboardHubDedupeTracker();
+    private static final ConcurrentHashMap<String, Long> SELF_SUPPRESSED_SHAS =
+            new ConcurrentHashMap<>();
     private static final Object PUSH_LOCK = new Object();
     private static final Object PENDING_DELETE_LOCK = new Object();
     private static final AtomicLong LAST_PULL_AT_MS = new AtomicLong(0L);
     private static final AtomicBoolean SSE_RUNNING = new AtomicBoolean(false);
-    /** Window for delete→insert replace-edit bridging. */
+    /** Window for delete→insert replace-edit coalescing. */
     private static final long PENDING_DELETE_EDIT_WINDOW_MS = 1_200L;
-    /**
-     * Extra delay after the edit window before pushing a hub delete. Must be large enough that
-     * scheduler jitter cannot expire the pending delete before this task runs.
-     */
-    private static final long PENDING_DELETE_PUSH_DELAY_MS = PENDING_DELETE_EDIT_WINDOW_MS + 300L;
     private static volatile String lastPushedSha = "";
     private static volatile long lastPushedAtMs = 0L;
-    private static volatile String selfUpdatingSha = "";
-    private static volatile long selfUpdatingUntilMs = 0L;
-    private static volatile String selfDeletingSha = "";
-    private static volatile long selfDeletingUntilMs = 0L;
     private static volatile String pendingDeletedText = "";
     private static volatile long pendingDeletedUntilMs = 0L;
-    /** Monotonic id so a delayed delete only fires for its own rememberLocalDelete generation. */
-    private static final AtomicLong PENDING_DELETE_GENERATION = new AtomicLong(0L);
-    private static volatile long pendingDeleteGeneration = 0L;
+    private static volatile long lastKnownServerTsMs = 0L;
     private static volatile Thread sseThread;
     private static volatile HttpURLConnection activeSseConn;
+    private static volatile boolean sseConnectedHealthy;
+    private static volatile boolean sseConnecting;
+    private static ScheduledFuture<?> pendingSseStop;
+    private static long sseStopGeneration;
 
     private U32HubSyncClient() {
     }
@@ -139,14 +142,44 @@ public final class U32HubSyncClient {
                 && !WebClipboardPreferences.getHubUrl(prefs).isEmpty();
     }
 
+    static String normalizeSource(String source) {
+        if (source == null) {
+            return "";
+        }
+        String trimmed = source.trim();
+        if (trimmed.length() <= MAX_HUB_SOURCE_LENGTH) {
+            return trimmed;
+        }
+        return trimmed.substring(0, MAX_HUB_SOURCE_LENGTH);
+    }
+
+    static boolean isSameSourceDevice(String localDevice, String remoteSource) {
+        String localNorm = normalizeSource(localDevice);
+        String remoteNorm = normalizeSource(remoteSource);
+        return !localNorm.isEmpty() && localNorm.equals(remoteNorm);
+    }
+
+    static void markSelfSuppressedSha(String sha) {
+        if (sha == null || sha.isEmpty()) {
+            return;
+        }
+        long now = SystemClock.elapsedRealtime();
+        for (Map.Entry<String, Long> entry : SELF_SUPPRESSED_SHAS.entrySet()) {
+            Long until = entry.getValue();
+            if (until == null || now >= until) {
+                SELF_SUPPRESSED_SHAS.remove(entry.getKey(), until);
+            }
+        }
+        SELF_SUPPRESSED_SHAS.put(sha, now + ECHO_WINDOW_MS);
+    }
+
     public static boolean shouldSuppressLocalUpdate(String text) {
         if (text == null || text.isEmpty()) {
             return false;
         }
         String sha = sha256Hex(text);
-        long now = SystemClock.elapsedRealtime();
-        return (sha.equals(selfUpdatingSha) && now < selfUpdatingUntilMs)
-                || (sha.equals(selfDeletingSha) && now < selfDeletingUntilMs);
+        Long until = SELF_SUPPRESSED_SHAS.get(sha);
+        return until != null && SystemClock.elapsedRealtime() < until;
     }
 
     public static boolean shouldSuppressLocalDelete(String text) {
@@ -172,46 +205,12 @@ public final class U32HubSyncClient {
         if (text == null || text.isEmpty()) {
             return;
         }
+        long now = SystemClock.elapsedRealtime();
         synchronized (PENDING_DELETE_LOCK) {
             pendingDeletedText = text;
-            pendingDeletedUntilMs = SystemClock.elapsedRealtime() + PENDING_DELETE_EDIT_WINDOW_MS;
-            pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
+            pendingDeletedUntilMs = now + PENDING_DELETE_EDIT_WINDOW_MS;
         }
-        DEDUPE_TRACKER.remember(text, SystemClock.elapsedRealtime());
-    }
-
-    /**
-     * For single-row deletes that may be part of a Gboard replace-edit: wait briefly for a related
-     * insert before pushing delete to the hub.
-     */
-    public static void scheduleDeleteIfNotEditedAsync(Context context, String text) {
-        if (context == null || text == null || text.isEmpty()) {
-            return;
-        }
-        Context app = appCtx(context);
-        rememberLocalDelete(text);
-        final long generation;
-        synchronized (PENDING_DELETE_LOCK) {
-            generation = pendingDeleteGeneration;
-        }
-        DELETE_SCHEDULER.schedule(() -> {
-            boolean stillPending;
-            synchronized (PENDING_DELETE_LOCK) {
-                // Generation match is the source of truth — do NOT require the edit window to
-                // still be open. The previous wall-clock check dropped real deletes when the
-                // scheduler fired even 1ms late.
-                stillPending = generation == pendingDeleteGeneration
-                        && text.equals(pendingDeletedText);
-                if (stillPending) {
-                    pendingDeletedText = "";
-                    pendingDeletedUntilMs = 0L;
-                    pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
-                }
-            }
-            if (stillPending) {
-                pushDeleteAsync(app, text);
-            }
-        }, PENDING_DELETE_PUSH_DELAY_MS, TimeUnit.MILLISECONDS);
+        DEDUPE_TRACKER.remember(text, now);
     }
 
     /**
@@ -229,23 +228,18 @@ public final class U32HubSyncClient {
                 return null;
             }
             if (now > pendingDeletedUntilMs) {
-                // Edit window expired — leave pending so the delayed hub delete can still fire.
                 return null;
             }
             if (old.equals(newText)) {
-                // Same-text reinsert (pin/reorder): cancel the pending hub delete.
                 pendingDeletedText = "";
                 pendingDeletedUntilMs = 0L;
-                pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
                 return null;
             }
             if (!looksLikeTextEdit(old, newText)) {
-                // Unrelated insert — leave pending so the delayed hub delete still fires.
                 return null;
             }
             pendingDeletedText = "";
             pendingDeletedUntilMs = 0L;
-            pendingDeleteGeneration = PENDING_DELETE_GENERATION.incrementAndGet();
             return old;
         }
     }
@@ -300,9 +294,6 @@ public final class U32HubSyncClient {
         }
         synchronized (PUSH_LOCK) {
             long now = SystemClock.elapsedRealtime();
-            if (sha.equals(lastPushedSha) && (now - lastPushedAtMs) < 1_500L) {
-                return;
-            }
             ECHO_SUPPRESSOR.markWebApplied(newText, now);
             DEDUPE_TRACKER.remember(oldText, now);
             DEDUPE_TRACKER.remember(newText, now);
@@ -315,7 +306,7 @@ public final class U32HubSyncClient {
                 SharedPreferences prefs = WebClipboardPreferences.preferences(app);
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
                 String token = WebClipboardPreferences.getHubToken(prefs);
-                String device = WebClipboardPreferences.getHubDevice(prefs);
+                String device = normalizeSource(WebClipboardPreferences.getHubDevice(prefs));
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
@@ -355,9 +346,6 @@ public final class U32HubSyncClient {
         if (ECHO_SUPPRESSOR.shouldSuppressClipboardEvent(text, now)) {
             return;
         }
-        // Delete→insert replace bridging is opt-in via consumePendingDeletedTextForEdit by
-        // callers that observed a local replace. Do not auto-promote every push after a delete
-        // (that would turn "delete then copy something else" into a false hub edit).
         if (DEDUPE_TRACKER.shouldSuppressPush(text, now)) {
             return;
         }
@@ -377,7 +365,7 @@ public final class U32HubSyncClient {
                 SharedPreferences prefs = WebClipboardPreferences.preferences(app);
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
                 String token = WebClipboardPreferences.getHubToken(prefs);
-                String device = WebClipboardPreferences.getHubDevice(prefs);
+                String device = normalizeSource(WebClipboardPreferences.getHubDevice(prefs));
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
@@ -417,7 +405,7 @@ public final class U32HubSyncClient {
                 SharedPreferences prefs = WebClipboardPreferences.preferences(app);
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
                 String token = WebClipboardPreferences.getHubToken(prefs);
-                String device = WebClipboardPreferences.getHubDevice(prefs);
+                String device = normalizeSource(WebClipboardPreferences.getHubDevice(prefs));
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
@@ -468,7 +456,7 @@ public final class U32HubSyncClient {
                 SharedPreferences prefs = WebClipboardPreferences.preferences(app);
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
                 String token = WebClipboardPreferences.getHubToken(prefs);
-                String device = WebClipboardPreferences.getHubDevice(prefs);
+                String device = normalizeSource(WebClipboardPreferences.getHubDevice(prefs));
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
@@ -491,15 +479,15 @@ public final class U32HubSyncClient {
     }
 
     public static void pullSinceIfNeededAsync(Context context, boolean force) {
-        syncOnKeyboardOpenAsync(context, force, null);
+        syncOnKeyboardOpenAsync(context, force, force, null);
     }
 
     public static void syncOnKeyboardOpenAsync(Context context, Runnable backfillIfNoPull) {
-        syncOnKeyboardOpenAsync(context, false, backfillIfNoPull);
+        syncOnKeyboardOpenAsync(context, false, true, backfillIfNoPull);
     }
 
     private static void syncOnKeyboardOpenAsync(
-            Context context, boolean force, Runnable backfillIfNoPull) {
+            Context context, boolean force, boolean bypassThrottle, Runnable backfillIfNoPull) {
         if (context == null) {
             return;
         }
@@ -512,13 +500,13 @@ public final class U32HubSyncClient {
         }
         long now = SystemClock.elapsedRealtime();
         long prev = LAST_PULL_AT_MS.get();
-        if (!force && (now - prev) < MIN_PULL_INTERVAL_MS) {
+        if (!bypassThrottle && (now - prev) < MIN_PULL_INTERVAL_MS) {
             return;
         }
-        if (!force && !LAST_PULL_AT_MS.compareAndSet(prev, now)) {
+        if (!bypassThrottle && !LAST_PULL_AT_MS.compareAndSet(prev, now)) {
             return;
         }
-        if (force) {
+        if (bypassThrottle) {
             LAST_PULL_AT_MS.set(now);
         }
 
@@ -534,7 +522,7 @@ public final class U32HubSyncClient {
         });
     }
 
-    private static boolean pullSinceBlocking(Context app, boolean force) {
+    static boolean pullSinceBlocking(Context app, boolean force) {
         try {
             SharedPreferences prefs = WebClipboardPreferences.preferences(app);
             String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
@@ -553,23 +541,8 @@ public final class U32HubSyncClient {
             JSONObject json = new JSONObject(resp);
             long serverTs = json.optLong("server_ts_ms", 0L);
             JSONArray items = json.optJSONArray("items");
-            boolean applied = false;
+            boolean applied = applySinceBatch(app, device, prefs, items);
             if (items != null && items.length() > 0) {
-                String lastInboundText = null;
-                for (int i = 0; i < items.length(); i++) {
-                    JSONObject item = items.optJSONObject(i);
-                    if (item == null) {
-                        continue;
-                    }
-                    String txt = applyInboundClipItem(app, device, prefs, item, false);
-                    if (txt != null) {
-                        lastInboundText = txt;
-                    }
-                }
-                if (lastInboundText != null) {
-                    applyInboundText(app, lastInboundText);
-                    applied = true;
-                }
                 JSONObject newest = items.optJSONObject(items.length() - 1);
                 if (newest != null && newest.optLong("ts_ms", 0L) > serverTs) {
                     serverTs = newest.optLong("ts_ms", 0L);
@@ -591,11 +564,122 @@ public final class U32HubSyncClient {
         }
     }
 
+    static boolean applySinceBatch(
+            Context app, String device, SharedPreferences prefs, JSONArray items) {
+        if (items == null || items.length() == 0) {
+            return false;
+        }
+        int lastTextIdx = -1;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null || isSameSourceDevice(device, item.optString("source"))) {
+                continue;
+            }
+            String kind = item.optString("kind", "text");
+            if (item.optBoolean("deleted", false)
+                    || "delete".equalsIgnoreCase(kind)
+                    || "deleted".equalsIgnoreCase(kind)) {
+                continue;
+            }
+            if (!item.optString("replaced_sha256", "").isEmpty()
+                    || item.optBoolean("_is_edit", false)) {
+                continue;
+            }
+            if ("text".equals(kind) && !item.optString("text", "").isEmpty()) {
+                lastTextIdx = i;
+            }
+        }
+
+        boolean applied = false;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) {
+                continue;
+            }
+            long tsMs = item.optLong("ts_ms", 0L);
+            if (tsMs > 0L) {
+                updateLastTs(prefs, tsMs);
+            }
+            if (isSameSourceDevice(device, item.optString("source"))) {
+                continue;
+            }
+            String kind = item.optString("kind", "text");
+            if (item.optBoolean("deleted", false)
+                    || "delete".equalsIgnoreCase(kind)
+                    || "deleted".equalsIgnoreCase(kind)) {
+                applyInboundDelete(app, device, prefs, item);
+                continue;
+            }
+            if (!"text".equals(kind)) {
+                continue;
+            }
+            String txt = item.optString("text", "");
+            if (txt.isEmpty()) {
+                continue;
+            }
+            String replacedSha = item.optString("replaced_sha256", "");
+            int updatedRows = 0;
+            if (!replacedSha.isEmpty()) {
+                updatedRows = updateLocalGboardClipIfPresent(app, replacedSha, txt);
+            }
+            DEDUPE_TRACKER.remember(txt, SystemClock.elapsedRealtime());
+            if (updatedRows > 0) {
+                // Local row updated in-place; skip setPrimaryClip to avoid a duplicate row.
+                applied = true;
+            } else if (i == lastTextIdx) {
+                applyInboundText(app, txt);
+                applied = true;
+            } else {
+                if (insertLocalGboardClipIfAbsent(app, txt, tsMs)) {
+                    applied = true;
+                }
+            }
+        }
+        return applied;
+    }
+
     public static boolean isSseRunning() {
         return SSE_RUNNING.get();
     }
 
+    public static synchronized void onKeyboardShown(Context context, Runnable backfillIfNoReplay) {
+        cancelScheduledSseStopLocked();
+        if (context == null) {
+            return;
+        }
+        Context app = appCtx(context);
+        if (!isConfigured(app)) {
+            return;
+        }
+        Thread current = sseThread;
+        if (SSE_RUNNING.get() && current != null && current.isAlive()
+                && (sseConnectedHealthy || sseConnecting)) {
+            return;
+        }
+        if (SSE_RUNNING.get()) {
+            stopSseLocked();
+        }
+        startSseLocked(app, backfillIfNoReplay);
+    }
+
+    public static synchronized void onKeyboardHidden() {
+        scheduleSseStopLocked(SSE_CLOSE_GRACE_MS);
+    }
+
+    static synchronized void scheduleSseStopForTests(long delayMs) {
+        scheduleSseStopLocked(delayMs);
+    }
+
+    static synchronized boolean hasPendingSseStopForTests() {
+        return pendingSseStop != null && !pendingSseStop.isDone();
+    }
+
+    static long getLastKnownServerTsMsForTests() {
+        return lastKnownServerTsMs;
+    }
+
     public static synchronized void startSseIfEnabled(Context context) {
+        cancelScheduledSseStopLocked();
         if (context == null) {
             return;
         }
@@ -603,15 +687,54 @@ public final class U32HubSyncClient {
         if (!isConfigured(app) || SSE_RUNNING.get()) {
             return;
         }
+        startSseLocked(app, null);
+    }
+
+    private static void startSseLocked(Context app, Runnable backfillIfNoReplay) {
         SSE_RUNNING.set(true);
-        Thread t = new Thread(() -> runSseLoop(app), "U32ClipHubSSE");
+        sseConnecting = true;
+        sseConnectedHealthy = false;
+        Thread t = new Thread(() -> runSseLoop(app, backfillIfNoReplay), "U32ClipHubSSE");
         t.setDaemon(true);
         sseThread = t;
         t.start();
     }
 
+    private static void scheduleSseStopLocked(long delayMs) {
+        cancelScheduledSseStopLocked();
+        if (!SSE_RUNNING.get()) {
+            return;
+        }
+        final long gen = sseStopGeneration;
+        pendingSseStop = SSE_STOP_SCHEDULER.schedule(() -> {
+            synchronized (U32HubSyncClient.class) {
+                if (gen != sseStopGeneration) {
+                    return;
+                }
+                pendingSseStop = null;
+                stopSseLocked();
+            }
+        }, Math.max(0L, delayMs), TimeUnit.MILLISECONDS);
+    }
+
+    private static void cancelScheduledSseStopLocked() {
+        sseStopGeneration++;
+        ScheduledFuture<?> pending = pendingSseStop;
+        pendingSseStop = null;
+        if (pending != null) {
+            pending.cancel(false);
+        }
+    }
+
     public static synchronized void stopSse() {
+        cancelScheduledSseStopLocked();
+        stopSseLocked();
+    }
+
+    private static void stopSseLocked() {
         SSE_RUNNING.set(false);
+        sseConnecting = false;
+        sseConnectedHealthy = false;
         HttpURLConnection c = activeSseConn;
         activeSseConn = null;
         if (c != null) {
@@ -627,10 +750,12 @@ public final class U32HubSyncClient {
         }
     }
 
-    private static void runSseLoop(Context app) {
+    private static void runSseLoop(Context app, Runnable backfillIfNoReplay) {
         long backoffMs = 2_000L;
+        Runnable pendingNoReplayBackfill = backfillIfNoReplay;
         while (SSE_RUNNING.get()) {
             HttpURLConnection conn = null;
+            List<JSONObject> replayBatch = new ArrayList<>();
             try {
                 SharedPreferences prefs = WebClipboardPreferences.preferences(app);
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
@@ -639,37 +764,101 @@ public final class U32HubSyncClient {
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     break;
                 }
-                conn = (HttpURLConnection) new URL(hubUrl + "/clip/api/events").openConnection();
+                long cursorTs = Math.max(
+                        lastKnownServerTsMs, WebClipboardPreferences.getHubLastTsMs(prefs));
+                String eventsUrl = hubUrl + "/clip/api/events?since=" + cursorTs + "&compact=1";
+                sseConnecting = true;
+                sseConnectedHealthy = false;
+                conn = (HttpURLConnection) new URL(eventsUrl).openConnection();
                 conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
                 conn.setReadTimeout(30_000);
                 conn.setRequestProperty("Authorization", "Bearer " + token);
                 conn.setRequestProperty("Accept", "text/event-stream");
-                activeSseConn = conn;
-                if (conn.getResponseCode() != 200) {
-                    throw new IllegalStateException("SSE HTTP " + conn.getResponseCode());
+                if (cursorTs > 0L) {
+                    conn.setRequestProperty("Last-Event-ID", Long.toString(cursorTs));
                 }
+                activeSseConn = conn;
+                int code = conn.getResponseCode();
+                if (code != 200) {
+                    logWarn("u32 SSE /clip/api/events -> " + code, null);
+                    throw new IllegalStateException("SSE HTTP " + code);
+                }
+                sseConnecting = false;
+                sseConnectedHealthy = true;
                 backoffMs = 2_000L;
-                pullSinceIfNeededAsync(app, false);
                 try (BufferedReader reader = new BufferedReader(
                         new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
                     String evType = "message";
+                    String evId = null;
                     StringBuilder dataBuf = new StringBuilder();
+                    int remainingReplayEvents = 0;
                     String line;
                     while (SSE_RUNNING.get() && (line = reader.readLine()) != null) {
                         if (line.startsWith(":")) {
                             continue;
                         }
                         if (line.isEmpty()) {
+                            if (evId != null && !evId.isEmpty()) {
+                                try {
+                                    long idTs = Long.parseLong(evId);
+                                    if (idTs > 0L) {
+                                        updateLastTs(prefs, idTs);
+                                    }
+                                } catch (NumberFormatException ignored) {
+                                }
+                            }
                             if (dataBuf.length() > 0) {
                                 JSONObject item = new JSONObject(dataBuf.toString());
-                                if ("delete".equals(evType) || "clip_delete".equals(evType)) {
-                                    applyInboundDelete(app, device, prefs, item);
-                                } else if ("clip".equals(evType)) {
-                                    applyInboundClipItem(app, device, prefs, item, true);
+                                if ("ready".equals(evType)) {
+                                    long serverTs = item.optLong("server_ts_ms", 0L);
+                                    if (serverTs > 0L) {
+                                        updateLastTs(prefs, serverTs);
+                                    }
+                                    int replayCount = Math.max(0, item.optInt("replay_count", 0));
+                                    if (replayCount > 0) {
+                                        remainingReplayEvents = replayCount;
+                                        replayBatch.clear();
+                                        pendingNoReplayBackfill = null;
+                                    } else if (pendingNoReplayBackfill != null) {
+                                        Runnable cb = pendingNoReplayBackfill;
+                                        pendingNoReplayBackfill = null;
+                                        try {
+                                            cb.run();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                } else if ("delete".equals(evType)
+                                        || "clip_delete".equals(evType)
+                                        || "clip".equals(evType)
+                                        || "edit".equals(evType)) {
+                                    if (("delete".equals(evType) || "clip_delete".equals(evType))
+                                            && !item.optBoolean("deleted", false)) {
+                                        item.put("deleted", true);
+                                    } else if ("edit".equals(evType)) {
+                                        item.put("_is_edit", true);
+                                    }
+                                    if (remainingReplayEvents > 0) {
+                                        replayBatch.add(item);
+                                        remainingReplayEvents--;
+                                        if (remainingReplayEvents == 0 && !replayBatch.isEmpty()) {
+                                            applySinceBatch(
+                                                    app, device, prefs, new JSONArray(replayBatch));
+                                            replayBatch.clear();
+                                        }
+                                    } else if ("delete".equals(evType)
+                                            || "clip_delete".equals(evType)) {
+                                        applyInboundDelete(app, device, prefs, item);
+                                    } else {
+                                        applyInboundClipItem(
+                                                app, device, prefs, item, !"edit".equals(evType));
+                                    }
                                 }
                             }
                             dataBuf.setLength(0);
                             evType = "message";
+                            evId = null;
+                        } else if (line.startsWith("id:")) {
+                            evId = line.substring(3).trim();
                         } else if (line.startsWith("event:")) {
                             evType = line.substring(6).trim();
                         } else if (line.startsWith("data:")) {
@@ -679,8 +868,23 @@ public final class U32HubSyncClient {
                             dataBuf.append(line.substring(5).trim());
                         }
                     }
+                    if (!replayBatch.isEmpty()) {
+                        applySinceBatch(app, device, prefs, new JSONArray(replayBatch));
+                        replayBatch.clear();
+                    }
                 }
             } catch (Throwable ignored) {
+                if (!replayBatch.isEmpty()) {
+                    try {
+                        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+                        String device = WebClipboardPreferences.getHubDevice(prefs);
+                        applySinceBatch(app, device, prefs, new JSONArray(replayBatch));
+                    } catch (Throwable ignoredFlush) {
+                    }
+                    replayBatch.clear();
+                }
+                sseConnecting = false;
+                sseConnectedHealthy = false;
                 if (!SSE_RUNNING.get()) {
                     break;
                 }
@@ -692,6 +896,8 @@ public final class U32HubSyncClient {
                 }
                 backoffMs = Math.min(backoffMs * 2L, 30_000L);
             } finally {
+                sseConnecting = false;
+                sseConnectedHealthy = false;
                 if (conn != null) {
                     try {
                         conn.disconnect();
@@ -706,7 +912,7 @@ public final class U32HubSyncClient {
         SSE_RUNNING.set(false);
     }
 
-    private static String applyInboundClipItem(
+    static String applyInboundClipItem(
             Context app,
             String device,
             SharedPreferences prefs,
@@ -719,7 +925,7 @@ public final class U32HubSyncClient {
         if (tsMs > 0L) {
             updateLastTs(prefs, tsMs);
         }
-        if (device.equals(item.optString("source"))) {
+        if (isSameSourceDevice(device, item.optString("source"))) {
             return null;
         }
         String kind = item.optString("kind", "text");
@@ -737,17 +943,18 @@ public final class U32HubSyncClient {
             return null;
         }
         String replacedSha = item.optString("replaced_sha256", "");
+        int updatedRows = 0;
         if (!replacedSha.isEmpty()) {
-            updateLocalGboardClipIfPresent(app, replacedSha, txt);
+            updatedRows = updateLocalGboardClipIfPresent(app, replacedSha, txt);
         }
         DEDUPE_TRACKER.remember(txt, SystemClock.elapsedRealtime());
-        if (setAsPrimary) {
+        if (setAsPrimary && updatedRows == 0) {
             applyInboundText(app, txt);
         }
         return txt;
     }
 
-    private static void applyInboundDelete(
+    static void applyInboundDelete(
             Context app,
             String device,
             SharedPreferences prefs,
@@ -759,7 +966,7 @@ public final class U32HubSyncClient {
         if (tsMs > 0L) {
             updateLastTs(prefs, tsMs);
         }
-        if (device != null && device.equals(item.optString("source"))) {
+        if (isSameSourceDevice(device, item.optString("source"))) {
             return;
         }
         String sha = item.optString("sha256", "");
@@ -770,35 +977,77 @@ public final class U32HubSyncClient {
         if (sha.isEmpty() && txt.isEmpty()) {
             return;
         }
-        long now = SystemClock.elapsedRealtime();
         if (!sha.isEmpty()) {
-            selfDeletingSha = sha;
-            selfDeletingUntilMs = now + ECHO_WINDOW_MS;
+            markSelfSuppressedSha(sha);
         }
         if (!txt.isEmpty()) {
-            DEDUPE_TRACKER.remember(txt, now);
-            selfUpdatingSha = sha256Hex(txt);
-            selfUpdatingUntilMs = now + ECHO_WINDOW_MS;
+            DEDUPE_TRACKER.remember(txt, SystemClock.elapsedRealtime());
+            markSelfSuppressedSha(sha256Hex(txt));
         }
         deleteLocalGboardClipsMatching(app, sha, txt);
     }
 
-    private static void deleteLocalGboardClipsMatching(
+    private static boolean insertLocalGboardClipIfAbsent(
+            Context app, String text, long tsMs) {
+        if (app == null || text == null || text.isEmpty()) {
+            return false;
+        }
+        try {
+            Uri collectionUri = GboardClipboardSnapshotReconciler.clipboardCollectionUri(app);
+            try (Cursor cursor = app.getContentResolver().query(
+                    collectionUri, new String[]{"_id", "text"}, null, null, null)) {
+                if (cursor != null) {
+                    int textCol = cursor.getColumnIndex("text");
+                    if (textCol >= 0) {
+                        while (cursor.moveToNext()) {
+                            if (text.equals(cursor.getString(textCol))) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+            String sha = sha256Hex(text);
+            markSelfSuppressedSha(sha);
+            DEDUPE_TRACKER.remember(text, SystemClock.elapsedRealtime());
+            long rowTs = tsMs > 0L ? tsMs : System.currentTimeMillis();
+            long rowId = ClipboardSyncService.nextMonotonicClipTimestampMs(rowTs);
+            ContentValues cv = new ContentValues();
+            cv.put("_id", rowId);
+            cv.put("text", text);
+            cv.put("html_text", "");
+            cv.put("timestamp", rowTs);
+            cv.put("item_type", 0);
+            cv.put("entity_type", 0);
+            cv.put("sensitive", 0);
+            Uri inserted = app.getContentResolver().insert(collectionUri, cv);
+            long storedId = rowId;
+            if (inserted != null) {
+                try {
+                    storedId = ContentUris.parseId(inserted);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            GboardClipboardSnapshotReconciler.applyInsertFromHook(storedId, text, false);
+            notifyLocalClipboardUiRefresh();
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int deleteLocalGboardClipsMatching(
             Context app, String sha256, String text) {
         if (app == null) {
-            return;
+            return 0;
         }
         boolean haveSha = sha256 != null && !sha256.isEmpty();
         boolean haveText = text != null && !text.isEmpty();
         if (!haveSha && !haveText) {
-            return;
+            return 0;
         }
         try {
-            Uri collectionUri = new Uri.Builder()
-                    .scheme("content")
-                    .authority(app.getPackageName() + ".clipboard_content")
-                    .path("clips")
-                    .build();
+            Uri collectionUri = GboardClipboardSnapshotReconciler.clipboardCollectionUri(app);
             List<Long> matchingIds = new ArrayList<>();
             try (Cursor cursor = app.getContentResolver().query(
                     collectionUri, new String[]{"_id", "text"}, null, null, null)) {
@@ -814,32 +1063,35 @@ public final class U32HubSyncClient {
                             if ((haveText && text.equals(rowText))
                                     || (haveSha && sha256.equals(sha256Hex(rowText)))) {
                                 matchingIds.add(cursor.getLong(idCol));
+                                markSelfSuppressedSha(sha256Hex(rowText));
                             }
                         }
                     }
                 }
             }
+            int deleted = 0;
             for (Long id : matchingIds) {
-                app.getContentResolver().delete(
+                deleted += app.getContentResolver().delete(
                         ContentUris.withAppendedId(collectionUri, id), null, null);
             }
+            if (deleted > 0) {
+                GboardClipboardSnapshotReconciler.applyDeletesFromHook(matchingIds);
+                notifyLocalClipboardUiRefresh();
+            }
+            return deleted;
         } catch (Throwable ignored) {
-            // Best effort.
+            return 0;
         }
     }
 
-    private static void updateLocalGboardClipIfPresent(
+    private static int updateLocalGboardClipIfPresent(
             Context app, String replacedSha, String newText) {
         if (app == null || replacedSha == null || replacedSha.isEmpty()
                 || newText == null || newText.isEmpty()) {
-            return;
+            return 0;
         }
         try {
-            Uri collectionUri = new Uri.Builder()
-                    .scheme("content")
-                    .authority(app.getPackageName() + ".clipboard_content")
-                    .path("clips")
-                    .build();
+            Uri collectionUri = GboardClipboardSnapshotReconciler.clipboardCollectionUri(app);
             List<Long> matchingIds = new ArrayList<>();
             try (Cursor cursor = app.getContentResolver().query(
                     collectionUri, new String[]{"_id", "text"}, null, null, null)) {
@@ -856,18 +1108,36 @@ public final class U32HubSyncClient {
                     }
                 }
             }
-            if (!matchingIds.isEmpty()) {
-                selfUpdatingSha = sha256Hex(newText);
-                selfUpdatingUntilMs = SystemClock.elapsedRealtime() + ECHO_WINDOW_MS;
-                ContentValues cv = new ContentValues();
-                cv.put("text", newText);
-                for (Long id : matchingIds) {
-                    app.getContentResolver().update(
-                            ContentUris.withAppendedId(collectionUri, id), cv, null, null);
+            if (matchingIds.isEmpty()) {
+                return 0;
+            }
+            markSelfSuppressedSha(sha256Hex(newText));
+            markSelfSuppressedSha(replacedSha);
+            ContentValues cv = new ContentValues();
+            cv.put("text", newText);
+            int updated = 0;
+            for (Long id : matchingIds) {
+                int rows = app.getContentResolver().update(
+                        ContentUris.withAppendedId(collectionUri, id), cv, null, null);
+                if (rows > 0) {
+                    updated += rows;
+                    GboardClipboardSnapshotReconciler.applyUpdateFromHook(id, newText, null);
                 }
             }
+            if (updated > 0) {
+                notifyLocalClipboardUiRefresh();
+            }
+            return updated;
         } catch (Throwable ignored) {
-            // Best effort; Android primary clipboard update still delivers the edit.
+            return 0;
+        }
+    }
+
+    private static void notifyLocalClipboardUiRefresh() {
+        try {
+            GboardClipboardRuntime.reloadVisibleAdapterIfAttached();
+        } catch (Throwable ignored) {
+            // Best effort; clipboard runtime may not be active in unit tests.
         }
     }
 
@@ -899,16 +1169,18 @@ public final class U32HubSyncClient {
         });
     }
 
-    private static String httpRequest(String urlStr, String method, String token,
+    static String httpRequest(String urlStr, String method, String token,
             String contentType, byte[] body, String sourceHeader, String fileNameHeader) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        URL url = new URL(urlStr);
+        String path = url.getPath();
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
         conn.setRequestProperty("Authorization", "Bearer " + token);
         conn.setRequestProperty("User-Agent", "Gboard-u32-sync/1.0");
         if (sourceHeader != null) {
-            conn.setRequestProperty("X-Clip-Source", sourceHeader);
+            conn.setRequestProperty("X-Clip-Source", normalizeSource(sourceHeader));
         }
         if (fileNameHeader != null) {
             conn.setRequestProperty("X-File-Name", fileNameHeader);
@@ -923,9 +1195,13 @@ public final class U32HubSyncClient {
                 out.write(body);
             }
         }
+        boolean keepConnection = false;
         try {
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
+                String errBody = readTruncatedErrorBody(conn);
+                logWarn("u32 HTTP " + method + " " + path + " -> " + code
+                        + (errBody.isEmpty() ? "" : " body=" + errBody), null);
                 return null;
             }
             try (InputStream in = conn.getInputStream()) {
@@ -935,15 +1211,54 @@ public final class U32HubSyncClient {
                 while ((n = in.read(buf)) >= 0) {
                     baos.write(buf, 0, n);
                 }
+                keepConnection = true;
                 return baos.toString(StandardCharsets.UTF_8.name());
             }
         } finally {
-            conn.disconnect();
+            if (!keepConnection) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static String readTruncatedErrorBody(HttpURLConnection conn) {
+        try (InputStream err = conn.getErrorStream()) {
+            if (err == null) {
+                return "";
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[256];
+            int total = 0;
+            int n;
+            while (total < MAX_ERROR_BODY_BYTES
+                    && (n = err.read(buf, 0, Math.min(buf.length, MAX_ERROR_BODY_BYTES - total))) >= 0) {
+                baos.write(buf, 0, n);
+                total += n;
+            }
+            String text = baos.toString(StandardCharsets.UTF_8.name())
+                    .replace('\r', ' ')
+                    .replace('\n', ' ')
+                    .trim();
+            if (text.length() > MAX_ERROR_BODY_LOG_CHARS) {
+                return text.substring(0, MAX_ERROR_BODY_LOG_CHARS) + "...";
+            }
+            return text;
+        } catch (Throwable ignored) {
+            return "";
         }
     }
 
     private static void updateLastTs(SharedPreferences prefs, long tsMs) {
-        if (prefs == null || tsMs <= 0L) {
+        if (tsMs <= 0L) {
+            return;
+        }
+        if (tsMs > lastKnownServerTsMs) {
+            lastKnownServerTsMs = tsMs;
+        }
+        if (prefs == null) {
             return;
         }
         long cur = WebClipboardPreferences.getHubLastTsMs(prefs);
@@ -972,7 +1287,24 @@ public final class U32HubSyncClient {
         }
     }
 
-    private static String sha256Hex(String value) {
+    static void clearForTests() {
+        stopSse();
+        lastKnownServerTsMs = 0L;
+        SELF_SUPPRESSED_SHAS.clear();
+        ECHO_SUPPRESSOR.clearWebApplied();
+        DEDUPE_TRACKER.clear();
+        LAST_PULL_AT_MS.set(0L);
+        synchronized (PUSH_LOCK) {
+            lastPushedSha = "";
+            lastPushedAtMs = 0L;
+        }
+        synchronized (PENDING_DELETE_LOCK) {
+            pendingDeletedText = "";
+            pendingDeletedUntilMs = 0L;
+        }
+    }
+
+    static String sha256Hex(String value) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             byte[] bytes = digest.digest(value.getBytes(StandardCharsets.UTF_8));

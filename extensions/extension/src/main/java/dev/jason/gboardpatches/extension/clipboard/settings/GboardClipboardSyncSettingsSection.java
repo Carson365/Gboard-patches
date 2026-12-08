@@ -9,6 +9,8 @@ import java.util.Collections;
 import java.util.List;
 
 import dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract;
+import dev.jason.gboardpatches.extension.webclipboard.GboardClipboardSnapshotReconciler;
+import dev.jason.gboardpatches.extension.webclipboard.GboardWebClipboardCaptureBootstrap;
 import dev.jason.gboardpatches.extension.webclipboard.U32HubSyncClient;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardTileController;
@@ -88,8 +90,11 @@ final class GboardClipboardSyncSettingsSection {
                 value -> {
                     WebClipboardPreferences.setHubEnabled(preferences, value);
                     if (value) {
-                        U32HubSyncClient.startSseIfEnabled(context);
+                        GboardClipboardSnapshotReconciler.ensureInstalled(context);
                         U32HubSyncClient.pullSinceIfNeededAsync(context, false);
+                        if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                            U32HubSyncClient.startSseIfEnabled(context);
+                        }
                         if (bgServiceEnabled) {
                             WebClipboardTileController.applyEnabled(context, true);
                         }
@@ -134,7 +139,9 @@ final class GboardClipboardSyncSettingsSection {
                         value -> {
                             WebClipboardPreferences.setHubUrl(preferences, value);
                             U32HubSyncClient.stopSse();
-                            U32HubSyncClient.startSseIfEnabled(context);
+                            if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                U32HubSyncClient.startSseIfEnabled(context);
+                            }
                             GboardPatchesSettingsContract.refresh(host);
                         })));
         connectionRows.add(new GboardPatchesSettingsContract.SelectorRow(
@@ -149,7 +156,9 @@ final class GboardClipboardSyncSettingsSection {
                         value -> {
                             WebClipboardPreferences.setHubToken(preferences, value);
                             U32HubSyncClient.stopSse();
-                            U32HubSyncClient.startSseIfEnabled(context);
+                            if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                U32HubSyncClient.startSseIfEnabled(context);
+                            }
                             GboardPatchesSettingsContract.refresh(host);
                         })));
         connectionRows.add(new GboardPatchesSettingsContract.SelectorRow(

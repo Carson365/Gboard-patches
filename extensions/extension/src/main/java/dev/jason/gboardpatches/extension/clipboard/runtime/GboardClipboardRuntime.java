@@ -91,6 +91,10 @@ public final class GboardClipboardRuntime {
         SUPPORT.registerApplicationContext(context);
     }
 
+    public static void reloadVisibleAdapterIfAttached() {
+        UI_HOOK_ADAPTER.reloadVisibleAdapterIfAttached();
+    }
+
     public static Object maybeBuildLoaderResult(Object receiver) {
         return LOADER_HOOK_ADAPTER.maybeBuildLoaderResult(receiver);
     }
