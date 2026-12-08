@@ -105,6 +105,22 @@ private val PROVIDER_DELETE_RUNTIME_CALL =
 private val PROVIDER_DELETE_RUNTIME_ABI = RuntimeAbiCatalog.abi(PROVIDER_DELETE_RUNTIME_CALL)
 private val PROVIDER_DELETE_RUNTIME_DESCRIPTOR = PROVIDER_DELETE_RUNTIME_ABI.reference
 
+/** Official Gboard UI/prune delete choke point: fqr.h(Context, List<Long>). */
+private const val CLIPBOARD_DELETE_UTILS_CLASS = "Lfqr;"
+private const val CLIPBOARD_DELETE_UTILS_METHOD_NAME = "h"
+private val CLIPBOARD_DELETE_UTILS_PARAMETER_TYPES = listOf(
+    "Landroid/content/Context;",
+    "Ljava/util/List;",
+)
+private const val CLIPBOARD_DELETE_UTILS_RETURN_TYPE = "V"
+private const val CLIPBOARD_DELETE_UTILS_DESCRIPTOR =
+    "$CLIPBOARD_DELETE_UTILS_CLASS->h(Landroid/content/Context;Ljava/util/List;)V"
+private val CLIPBOARD_DELETE_UTILS_RUNTIME_CALL =
+    RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_CLIPS_DELETED
+private val CLIPBOARD_DELETE_UTILS_RUNTIME_ABI =
+    RuntimeAbiCatalog.abi(CLIPBOARD_DELETE_UTILS_RUNTIME_CALL)
+private val CLIPBOARD_DELETE_UTILS_RUNTIME_DESCRIPTOR = CLIPBOARD_DELETE_UTILS_RUNTIME_ABI.reference
+
 internal val gboardWebClipboardCapturePatch = bytecodePatch(
     description = "在 phr.onCreate() 與 ClipboardContentProvider.insert() 掛上 Web Clipboard capture bootstrap。"
 ) {
@@ -133,6 +149,13 @@ internal val gboardWebClipboardCapturePatch = bytecodePatch(
             providerOwner.methods.toList(),
         )
         providerDelete.applyClipboardProviderDeleteCapture()
+
+        val deleteUtilsOwner = mutableClass(CLIPBOARD_DELETE_UTILS_CLASS)
+        val deleteUtils = selectClipboardDeleteUtils(
+            deleteUtilsOwner,
+            deleteUtilsOwner.methods.toList(),
+        )
+        deleteUtils.applyClipboardDeleteUtilsCapture()
     }
 }
 
@@ -469,6 +492,8 @@ private val PROVIDER_UPDATE_DELEGATE =
     RuntimeCallEmitter.invoke(PROVIDER_UPDATE_RUNTIME_CALL, "p0 .. p4")
 private val PROVIDER_DELETE_DELEGATE =
     RuntimeCallEmitter.invoke(PROVIDER_DELETE_RUNTIME_CALL, "p0 .. p3")
+private val CLIPBOARD_DELETE_UTILS_DELEGATE =
+    RuntimeCallEmitter.invoke(CLIPBOARD_DELETE_UTILS_RUNTIME_CALL, "p0, p1")
 
 internal fun selectClipboardProviderInsert(
     owner: MutableClass,
@@ -586,6 +611,72 @@ internal fun MutableMethod.applyClipboardProviderDeleteCapture(): MutableMethod 
             },
         ),
     )
+}
+
+internal fun selectClipboardDeleteUtils(
+    owner: MutableClass,
+    methods: List<MutableMethod>,
+): MutableMethod {
+    check(owner.type == CLIPBOARD_DELETE_UTILS_CLASS) {
+        "Expected $CLIPBOARD_DELETE_UTILS_CLASS"
+    }
+    val matches = methods.filter { method ->
+        method.definingClass == CLIPBOARD_DELETE_UTILS_CLASS &&
+            method.name == CLIPBOARD_DELETE_UTILS_METHOD_NAME &&
+            method.parameterTypes == CLIPBOARD_DELETE_UTILS_PARAMETER_TYPES &&
+            method.returnType == CLIPBOARD_DELETE_UTILS_RETURN_TYPE &&
+            AccessFlags.STATIC.isSet(method.accessFlags) &&
+            AccessFlags.PUBLIC.isSet(method.accessFlags)
+    }
+    check(matches.size == 1) {
+        "Expected exactly one public static $CLIPBOARD_DELETE_UTILS_DESCRIPTOR target"
+    }
+    return matches.single()
+}
+
+internal fun MutableMethod.applyClipboardDeleteUtilsCapture(): MutableMethod {
+    check(
+        definingClass == CLIPBOARD_DELETE_UTILS_CLASS &&
+            name == CLIPBOARD_DELETE_UTILS_METHOD_NAME &&
+            parameterTypes == CLIPBOARD_DELETE_UTILS_PARAMETER_TYPES &&
+            returnType == CLIPBOARD_DELETE_UTILS_RETURN_TYPE &&
+            AccessFlags.STATIC.isSet(accessFlags) &&
+            AccessFlags.PUBLIC.isSet(accessFlags),
+    ) {
+        "Refusing non-target Web Clipboard delete-utils method " +
+            "$definingClass->$name(${parameterTypes.joinToString("")})$returnType"
+    }
+    return applyVerified(
+        VerifiedTransformationPlan(
+            targetName = CLIPBOARD_DELETE_UTILS_DESCRIPTOR,
+            classify = MutableMethod::classifyClipboardDeleteUtils,
+            mutate = { method ->
+                method.addInstructions(0, CLIPBOARD_DELETE_UTILS_DELEGATE)
+                method
+            },
+        ),
+    )
+}
+
+private fun MutableMethod.classifyClipboardDeleteUtils(): VerifiedTransformationState {
+    val impl = implementation ?: error("No instructions in $CLIPBOARD_DELETE_UTILS_DESCRIPTOR")
+    val instructions = impl.instructions
+    val runtimeReferences = instructions.filter { instruction ->
+        instruction.isMethodReferenceInClass(CAPTURE_BOOTSTRAP_RUNTIME_CLASS)
+    }
+    return when {
+        runtimeReferences.isEmpty() -> {
+            check(impl.registerCount >= 2 && instructions.isNotEmpty()) {
+                "Unexpected instruction shape in $CLIPBOARD_DELETE_UTILS_DESCRIPTOR"
+            }
+            VerifiedTransformationState.STOCK
+        }
+        runtimeReferences.size == 1 &&
+            instructions.firstOrNull()
+                ?.isMethodReference(CLIPBOARD_DELETE_UTILS_RUNTIME_DESCRIPTOR) == true ->
+            VerifiedTransformationState.PATCHED
+        else -> VerifiedTransformationState.MALFORMED
+    }
 }
 
 private fun MutableMethod.classifyClipboardProviderUpdate(): VerifiedTransformationState {
