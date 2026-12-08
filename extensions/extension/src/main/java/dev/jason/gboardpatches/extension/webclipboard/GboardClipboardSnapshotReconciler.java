@@ -13,29 +13,47 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Outbound Gboard→hub sync by snapshot/diff of clipboard history rows.
+ * Outbound Gboard→hub sync backed by an in-memory {@code id → ClipRow} RAM snapshot.
  *
- * <p>Unlike provider/{@code fqr.h} text-capture hooks, this never tries to read clip text
- * mid-delete/update. Mutation hooks only {@linkplain #requestReconcile wake} a debounced
- * reconcile that diffs the previous id→text map against a fresh ContentResolver query
- * <em>after</em> the mutation commits. Deleted text comes from the previous snapshot.
+ * <p>Seeded asynchronously in the background. Mutation {@code before}+{@code after} hooks resolve
+ * pre-mutation text from the RAM snapshot with zero SQLite queries on the calling thread and
+ * dispatch outbound edits/deletes immediately on commit (0ms artificial delay). Background
+ * {@link ContentObserver} wakes coalesce on a dedicated executor as a fallback for unhooked paths.
  */
 public final class GboardClipboardSnapshotReconciler {
     static final String TAG = "GboardWebClipboard";
     private static final String LOG_PREFIX = "[snapshot-sync] ";
-    private static final long DEBOUNCE_MS = 250L;
-    private static final long KEYBOARD_POLL_INTERVAL_MS = 1_500L;
     private static final Object LOCK = new Object();
+    private static final Pattern ID_EQUALS_PARAM_PATTERN =
+            Pattern.compile("^(?:\\w+\\.)?_id\\s*=\\s*\\?$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ID_EQUALS_LITERAL_PATTERN =
+            Pattern.compile("^(?:\\w+\\.)?_id\\s*=\\s*(\\d+)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern ID_IN_PATTERN =
+            Pattern.compile("^(?:\\w+\\.)?_id\\s+IN\\s*\\(([^)]+)\\)$", Pattern.CASE_INSENSITIVE);
 
+    private static final ExecutorService RECONCILE_EXECUTOR =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "U32ClipSnapshot");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final AtomicBoolean RECONCILE_PENDING = new AtomicBoolean(false);
     private static final AtomicReference<Function<Context, Map<Long, ClipRow>>> QUERY_OVERRIDE =
             new AtomicReference<>();
     private static final CopyOnWriteArrayList<String> ACTIONS_FOR_TESTS =
@@ -44,11 +62,9 @@ public final class GboardClipboardSnapshotReconciler {
     private static Map<Long, ClipRow> snapshot = new LinkedHashMap<>();
     private static boolean seeded;
     private static Handler mainHandler;
-    private static Runnable pendingReconcile;
     private static ContentObserver installedObserver;
     private static Uri installedUri;
     private static Context installedContext;
-    private static boolean keyboardPollArmed;
     private static long lastReconcileElapsedMs;
 
     private GboardClipboardSnapshotReconciler() {
@@ -82,7 +98,7 @@ public final class GboardClipboardSnapshotReconciler {
         }
     }
 
-    /** Install ContentObserver + take baseline snapshot (no hub pushes on seed). */
+    /** Install ContentObserver + seed baseline RAM snapshot on a background thread (no hub pushes). */
     public static void ensureInstalled(Context context) {
         if (context == null) {
             return;
@@ -90,6 +106,9 @@ public final class GboardClipboardSnapshotReconciler {
         Context app = appCtx(context);
         synchronized (LOCK) {
             if (installedContext == app && installedObserver != null) {
+                if (!seeded && U32HubSyncClient.isConfigured(app)) {
+                    seedIfNeededAsync(app, "ensure-installed-reseed");
+                }
                 return;
             }
             Handler handler = mainHandler();
@@ -123,10 +142,27 @@ public final class GboardClipboardSnapshotReconciler {
                 logWarn("failed to register clipboard ContentObserver", throwable);
             }
         }
-        requestReconcile(app, "ensure-installed");
+        seedIfNeededAsync(app, "ensure-installed");
     }
 
-    /** Wake a debounced reconcile after a clipboard history mutation. */
+    /** Background-seed the RAM snapshot if not yet seeded (no hub pushes). */
+    public static void seedIfNeededAsync(Context context, String reason) {
+        if (context == null) {
+            return;
+        }
+        Context app = appCtx(context);
+        if (!U32HubSyncClient.isConfigured(app) || isSeeded()) {
+            return;
+        }
+        final String seedReason = reason == null ? "seed" : reason;
+        RECONCILE_EXECUTOR.execute(() -> {
+            if (!isSeeded()) {
+                reconcileNow(app, seedReason);
+            }
+        });
+    }
+
+    /** Dispatch a zero-delay background reconcile after a clipboard history mutation. */
     public static void requestReconcile(Context context, String reason) {
         if (context == null) {
             return;
@@ -135,60 +171,178 @@ public final class GboardClipboardSnapshotReconciler {
         if (!U32HubSyncClient.isConfigured(app)) {
             return;
         }
-        Handler handler = mainHandler();
-        synchronized (LOCK) {
-            if (pendingReconcile != null) {
-                handler.removeCallbacks(pendingReconcile);
-            }
-            final String wakeReason = reason == null ? "wake" : reason;
-            pendingReconcile = () -> {
-                synchronized (LOCK) {
-                    pendingReconcile = null;
-                }
-                reconcileNow(app, wakeReason);
-            };
-            handler.postDelayed(pendingReconcile, DEBOUNCE_MS);
-        }
-        logInfo("wake reason=" + reason);
-    }
-
-    /** While the IME is foreground, periodically re-diff in case stock skips notifyChange. */
-    public static void onKeyboardVisible(Context context) {
-        if (context == null) {
+        if (!RECONCILE_PENDING.compareAndSet(false, true)) {
             return;
         }
-        Context app = appCtx(context);
-        requestReconcile(app, "keyboard-open");
+        final String wakeReason = reason == null ? "wake" : reason;
+        RECONCILE_EXECUTOR.execute(() -> {
+            RECONCILE_PENDING.set(false);
+            reconcileNow(app, wakeReason);
+        });
+        logInfo("wake reason=" + wakeReason);
+    }
+
+    public static boolean isSeeded() {
         synchronized (LOCK) {
-            if (keyboardPollArmed) {
+            return seeded;
+        }
+    }
+
+    public static ClipRow getCachedRow(long id) {
+        if (id < 0L) {
+            return null;
+        }
+        synchronized (LOCK) {
+            return seeded ? snapshot.get(id) : null;
+        }
+    }
+
+    public static Map<Long, ClipRow> getCachedRows(Collection<Long> ids) {
+        Map<Long, ClipRow> out = new LinkedHashMap<>();
+        if (ids == null || ids.isEmpty()) {
+            return out;
+        }
+        synchronized (LOCK) {
+            if (!seeded) {
+                return out;
+            }
+            for (Long id : ids) {
+                if (id == null) {
+                    continue;
+                }
+                ClipRow row = snapshot.get(id);
+                if (row != null) {
+                    out.put(id, row);
+                }
+            }
+        }
+        return out;
+    }
+
+    public static Map<Long, ClipRow> findCachedRowsBySelection(
+            String selection, String[] selectionArgs) {
+        List<Long> ids = parseIdsFromSelection(selection, selectionArgs);
+        return ids.isEmpty() ? new LinkedHashMap<>() : getCachedRows(ids);
+    }
+
+    public static void applyInsertFromHook(long id, String text, boolean sensitive) {
+        if (id < 0L || text == null || text.isEmpty()) {
+            return;
+        }
+        synchronized (LOCK) {
+            if (!seeded) {
                 return;
             }
-            keyboardPollArmed = true;
+            snapshot.put(id, new ClipRow(text, sensitive));
         }
-        Handler handler = mainHandler();
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                boolean stillArmed;
-                synchronized (LOCK) {
-                    stillArmed = keyboardPollArmed;
-                }
-                if (!stillArmed) {
-                    return;
-                }
-                requestReconcile(app, "keyboard-poll");
-                handler.postDelayed(this, KEYBOARD_POLL_INTERVAL_MS);
-            }
-        }, KEYBOARD_POLL_INTERVAL_MS);
     }
 
-    public static void onKeyboardHidden() {
+    public static void applyUpdateFromHook(long id, String newText, Boolean sensitiveOverride) {
+        if (id < 0L) {
+            return;
+        }
         synchronized (LOCK) {
-            keyboardPollArmed = false;
+            if (!seeded) {
+                return;
+            }
+            ClipRow prev = snapshot.get(id);
+            if (prev == null && (newText == null || newText.isEmpty())) {
+                return;
+            }
+            String text = newText != null ? newText : prev.text;
+            boolean sensitive = sensitiveOverride != null
+                    ? sensitiveOverride
+                    : (prev != null && prev.sensitive);
+            if (text.isEmpty()) {
+                snapshot.remove(id);
+            } else {
+                snapshot.put(id, new ClipRow(text, sensitive));
+            }
         }
     }
 
-    /** Immediate reconcile (tests + forced paths). */
+    public static void applyDeletesFromHook(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        synchronized (LOCK) {
+            if (!seeded) {
+                return;
+            }
+            snapshot.keySet().removeAll(ids);
+        }
+    }
+
+    static List<Long> parseIdsFromSelection(String selection, String[] selectionArgs) {
+        List<Long> ids = new ArrayList<>();
+        if (selection == null) {
+            return ids;
+        }
+        String trimmed = selection.trim();
+        if (trimmed.isEmpty()) {
+            return ids;
+        }
+        if (ID_EQUALS_PARAM_PATTERN.matcher(trimmed).matches()) {
+            if (selectionArgs != null && selectionArgs.length == 1) {
+                Long parsed = parseLongOrNull(selectionArgs[0]);
+                if (parsed != null) {
+                    ids.add(parsed);
+                }
+            }
+            return ids;
+        }
+        Matcher eqLiteral = ID_EQUALS_LITERAL_PATTERN.matcher(trimmed);
+        if (eqLiteral.matches()) {
+            Long parsed = parseLongOrNull(eqLiteral.group(1));
+            if (parsed != null) {
+                ids.add(parsed);
+            }
+            return ids;
+        }
+        Matcher inMatcher = ID_IN_PATTERN.matcher(trimmed);
+        if (inMatcher.matches()) {
+            String inside = inMatcher.group(1);
+            String[] parts = inside.split(",");
+            int argIndex = 0;
+            for (String raw : parts) {
+                String token = raw.trim();
+                if ("?".equals(token)) {
+                    if (selectionArgs == null || argIndex >= selectionArgs.length) {
+                        ids.clear();
+                        return ids;
+                    }
+                    Long parsed = parseLongOrNull(selectionArgs[argIndex++]);
+                    if (parsed != null) {
+                        ids.add(parsed);
+                    }
+                } else {
+                    Long parsed = parseLongOrNull(token);
+                    if (parsed == null) {
+                        ids.clear();
+                        return ids;
+                    }
+                    ids.add(parsed);
+                }
+            }
+            if (selectionArgs != null && argIndex != selectionArgs.length) {
+                ids.clear();
+            }
+        }
+        return ids;
+    }
+
+    private static Long parseLongOrNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
+    /** Immediate reconcile (tests + background reconciler). */
     public static void reconcileNow(Context context, String reason) {
         if (context == null) {
             return;
@@ -244,6 +398,10 @@ public final class GboardClipboardSnapshotReconciler {
             }
         }
 
+        if (deletedIds.isEmpty() && addedIds.isEmpty() && changedIds.isEmpty()) {
+            return;
+        }
+
         logInfo("diff reason=" + reason
                 + " prev=" + prev.size()
                 + " curr=" + curr.size()
@@ -275,7 +433,6 @@ public final class GboardClipboardSnapshotReconciler {
         }
 
         if (!coalescedReplaceEdit) {
-            List<Long> outboundDeletes = new ArrayList<>();
             for (Long id : deletedIds) {
                 ClipRow oldRow = prev.get(id);
                 if (oldRow == null || oldRow.text.isEmpty()) {
@@ -286,21 +443,17 @@ public final class GboardClipboardSnapshotReconciler {
                     recordAction("delete-suppressed:" + id);
                     continue;
                 }
-                outboundDeletes.add(id);
-            }
-            // Single delete may be half of a replace-edit → delayed bridge.
-            // Multi-delete must push immediately (pending slot holds only one text).
-            if (outboundDeletes.size() == 1) {
-                Long id = outboundDeletes.get(0);
-                emitDelete(app, prev.get(id).text, id, /*delayForEditBridge=*/true);
-            } else {
-                for (Long id : outboundDeletes) {
-                    emitDelete(app, prev.get(id).text, id, /*delayForEditBridge=*/false);
+                if (!allowOutbound(app, oldRow)) {
+                    continue;
                 }
+                emitDelete(app, oldRow.text, id);
             }
             for (Long id : addedIds) {
                 ClipRow newRow = curr.get(id);
                 if (newRow == null || newRow.text.isEmpty() || !allowOutbound(app, newRow)) {
+                    continue;
+                }
+                if (U32HubSyncClient.shouldSuppressLocalUpdate(newRow.text)) {
                     continue;
                 }
                 String replaced = U32HubSyncClient.consumePendingDeletedTextForEdit(newRow.text);
@@ -346,14 +499,11 @@ public final class GboardClipboardSnapshotReconciler {
         return true;
     }
 
-    private static void emitDelete(Context app, String text, long id, boolean delayForEditBridge) {
-        logInfo("delete id=" + id + " delay=" + delayForEditBridge + " " + textMeta(text));
+    private static void emitDelete(Context app, String text, long id) {
+        logInfo("delete id=" + id + " " + textMeta(text));
         recordAction("delete:" + id + ":" + shortSha(text));
-        if (delayForEditBridge) {
-            U32HubSyncClient.scheduleDeleteIfNotEditedAsync(app, text);
-        } else {
-            U32HubSyncClient.pushDeleteAsync(app, text);
-        }
+        U32HubSyncClient.rememberLocalDelete(text);
+        U32HubSyncClient.pushDeleteAsync(app, text);
     }
 
     private static void emitInsert(Context app, String text, long id) {
@@ -487,13 +637,9 @@ public final class GboardClipboardSnapshotReconciler {
         synchronized (LOCK) {
             snapshot = new LinkedHashMap<>();
             seeded = false;
-            keyboardPollArmed = false;
             lastReconcileElapsedMs = 0L;
-            if (mainHandler != null && pendingReconcile != null) {
-                mainHandler.removeCallbacks(pendingReconcile);
-            }
-            pendingReconcile = null;
         }
+        RECONCILE_PENDING.set(false);
         ACTIONS_FOR_TESTS.clear();
         QUERY_OVERRIDE.set(null);
     }

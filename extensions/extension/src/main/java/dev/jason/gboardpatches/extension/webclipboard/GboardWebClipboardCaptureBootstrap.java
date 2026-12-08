@@ -4,32 +4,31 @@ import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
 import android.content.ContentProvider;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.View;
-import android.view.ViewTreeObserver;
-import android.view.Window;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class GboardWebClipboardCaptureBootstrap {
     private static final String TAG = "GboardWebClipboard";
-    private static final long DUPLICATE_SUPPRESSION_WINDOW_MS = 1_000L;
     private static final long IMAGE_DUPLICATE_SUPPRESSION_WINDOW_MS = 5_000L;
     private static final long INSERT_RECENCY_WINDOW_MS = 60_000L;
     private static final String SELF_INCOMING_URI_SEGMENT =
@@ -43,16 +42,18 @@ public final class GboardWebClipboardCaptureBootstrap {
                 thread.setDaemon(true);
                 return thread;
             });
+    private static final ThreadLocal<PendingUpdate> PENDING_PROVIDER_UPDATE = new ThreadLocal<>();
+    private static final ThreadLocal<PendingDelete> PENDING_PROVIDER_DELETE = new ThreadLocal<>();
+    private static final ThreadLocal<PendingClipsDelete> PENDING_CLIPS_DELETED = new ThreadLocal<>();
+
     private static volatile Context installedContext;
     private static volatile ClipboardManager installedClipboardManager;
     private static volatile ClipboardManager.OnPrimaryClipChangedListener installedListener;
-    private static final int WINDOW_HOOK_MAX_ATTEMPTS = 6;
-    private static final long WINDOW_HOOK_RETRY_DELAY_MS = 350L;
+    private static volatile boolean windowVisible;
 
     private static volatile String lastDispatchedHash;
     private static volatile long lastDispatchedElapsedMs;
     private static volatile String lastBackfillMarker = "";
-    private static volatile int hookedImeIdentityHash;
 
     private GboardWebClipboardCaptureBootstrap() {
     }
@@ -62,89 +63,43 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (!(receiver instanceof Context context)) {
                 return;
             }
-            ensureClipboardListenerInstalled(context);
-            GboardClipboardSnapshotReconciler.ensureInstalled(context);
-            U32HubSyncClient.startSseIfEnabled(context);
-            U32HubSyncClient.pullSinceIfNeededAsync(context, false);
-            if (receiver instanceof InputMethodService imeService) {
-                attachForegroundSyncObserver(imeService, context);
-            }
+            Context appContext = appCtx(context);
+            ensureClipboardListenerInstalled(appContext);
+            GboardClipboardSnapshotReconciler.ensureInstalled(appContext);
         } catch (Throwable throwable) {
             logWarn("Failed to install Web Clipboard capture bootstrap", throwable);
         }
     }
 
-    private static void attachForegroundSyncObserver(
-            InputMethodService imeService, Context context) {
-        Context appContext = context.getApplicationContext() != null
-                ? context.getApplicationContext()
-                : context;
-        int imeHash = System.identityHashCode(imeService);
-        if (hookedImeIdentityHash == imeHash) {
-            return;
-        }
-        hookedImeIdentityHash = imeHash;
-        Handler mainHandler = new Handler(Looper.getMainLooper());
-        scheduleWindowObserverAttach(imeService, appContext, mainHandler, 0);
-    }
-
-    private static void scheduleWindowObserverAttach(
-            InputMethodService imeService, Context appContext, Handler mainHandler, int attempt) {
+    public static void onWindowShown(Object receiver) {
         try {
-            if (tryAttachWindowLayoutObserver(imeService, appContext)
-                    || attempt >= WINDOW_HOOK_MAX_ATTEMPTS) {
+            if (!(receiver instanceof Context context)) {
                 return;
             }
-            mainHandler.postDelayed(
-                    () -> scheduleWindowObserverAttach(
-                            imeService, appContext, mainHandler, attempt + 1),
-                    WINDOW_HOOK_RETRY_DELAY_MS);
-        } catch (Throwable ignored) {
-            // Best effort.
+            Context appContext = appCtx(context);
+            windowVisible = true;
+            ensureClipboardListenerInstalled(appContext);
+            GboardClipboardSnapshotReconciler.ensureInstalled(appContext);
+            ClipboardManager cm = appContext.getSystemService(ClipboardManager.class);
+            U32HubSyncClient.syncOnKeyboardOpenAsync(
+                    appContext, () -> backfillPrimaryClipOnOpen(appContext, cm));
+            U32HubSyncClient.startSseIfEnabled(appContext);
+        } catch (Throwable throwable) {
+            logWarn("Failed to handle Web Clipboard onWindowShown", throwable);
         }
     }
 
-    private static boolean tryAttachWindowLayoutObserver(
-            InputMethodService imeService, Context appContext) {
+    public static void onWindowHidden(Object receiver) {
         try {
-            if (imeService.getWindow() == null) {
-                return false;
-            }
-            Window window = imeService.getWindow().getWindow();
-            if (window == null) {
-                return false;
-            }
-            View decorView = window.getDecorView();
-            if (decorView == null) {
-                return false;
-            }
-            final boolean[] wasVisible = { decorView.getWindowVisibility() == View.VISIBLE };
-            ViewTreeObserver observer = decorView.getViewTreeObserver();
-            if (observer == null || !observer.isAlive()) {
-                return false;
-            }
-            observer.addOnGlobalLayoutListener(() -> {
-                try {
-                    boolean isVisible = decorView.getWindowVisibility() == View.VISIBLE;
-                    if (isVisible && !wasVisible[0]) {
-                        wasVisible[0] = true;
-                        ClipboardManager cm = appContext.getSystemService(ClipboardManager.class);
-                        U32HubSyncClient.startSseIfEnabled(appContext);
-                        GboardClipboardSnapshotReconciler.onKeyboardVisible(appContext);
-                        U32HubSyncClient.syncOnKeyboardOpenAsync(
-                                appContext, () -> backfillPrimaryClipOnOpen(appContext, cm));
-                    } else if (!isVisible) {
-                        wasVisible[0] = false;
-                        GboardClipboardSnapshotReconciler.onKeyboardHidden();
-                    }
-                } catch (Throwable ignored) {
-                    // Best effort.
-                }
-            });
-            return true;
-        } catch (Throwable ignored) {
-            return false;
+            windowVisible = false;
+            U32HubSyncClient.stopSse();
+        } catch (Throwable throwable) {
+            logWarn("Failed to handle Web Clipboard onWindowHidden", throwable);
         }
+    }
+
+    public static boolean isWindowVisible() {
+        return windowVisible;
     }
 
     private static void backfillPrimaryClipOnOpen(Context context, ClipboardManager cm) {
@@ -212,9 +167,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null) {
                 return;
             }
-            Context appCtx = context.getApplicationContext() != null
-                    ? context.getApplicationContext()
-                    : context;
+            Context appContext = appCtx(context);
             String uriString = values.getAsString("uri");
             if (uriString != null && uriString.contains(SELF_INCOMING_URI_SEGMENT)) {
                 return;
@@ -225,11 +178,24 @@ public final class GboardWebClipboardCaptureBootstrap {
                 return;
             }
             String text = values.getAsString("text");
-            // History-row outbound sync is owned by GboardClipboardSnapshotReconciler.
-            // Insert only wakes a post-mutation diff — do not capture/push text here.
             if (text != null && !text.isEmpty()) {
-                GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "provider-insert");
-                U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
+                Long rowId = values.getAsLong("_id");
+                boolean sensitive = isSensitiveValue(values);
+                if (GboardClipboardSnapshotReconciler.isSeeded() && rowId != null) {
+                    GboardClipboardSnapshotReconciler.applyInsertFromHook(rowId, text, sensitive);
+                    if (U32HubSyncClient.isConfigured(appContext)
+                            && !U32HubSyncClient.shouldSuppressLocalUpdate(text)
+                            && (!sensitive || U32HubSyncClient.isSensitiveSyncAllowed(appContext))) {
+                        String replaced = U32HubSyncClient.consumePendingDeletedTextForEdit(text);
+                        if (replaced != null) {
+                            U32HubSyncClient.pushEditAsync(appContext, replaced, text);
+                        } else {
+                            U32HubSyncClient.pushTextAsync(appContext, text);
+                        }
+                    }
+                } else {
+                    GboardClipboardSnapshotReconciler.requestReconcile(appContext, "provider-insert");
+                }
                 return;
             }
             if (uriString == null || uriString.isBlank()) {
@@ -240,9 +206,6 @@ public final class GboardWebClipboardCaptureBootstrap {
                     && Math.abs(System.currentTimeMillis() - timestamp) > INSERT_RECENCY_WINDOW_MS) {
                 return;
             }
-            Context appContext = context.getApplicationContext() != null
-                    ? context.getApplicationContext()
-                    : context;
             LOOPBACK_DISPATCH_EXECUTOR.execute(
                     () -> dispatchImageUriLoopbackIngress(appContext, uriString));
         } catch (Throwable throwable) {
@@ -251,8 +214,7 @@ public final class GboardWebClipboardCaptureBootstrap {
     }
 
     /**
-     * Wake-only: outbound edit sync is owned by {@link GboardClipboardSnapshotReconciler}.
-     * Do not resolve or push text from inside the provider update call stack.
+     * Pre-commit capture from the RAM snapshot (zero SQLite queries).
      */
     public static void beforeClipboardProviderUpdate(
             Object providerObj,
@@ -261,6 +223,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             String selection,
             String[] selectionArgs) {
         try {
+            PENDING_PROVIDER_UPDATE.remove();
             if (!(providerObj instanceof ContentProvider provider)) {
                 return;
             }
@@ -268,38 +231,150 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null) {
                 return;
             }
-            Context appCtx = context.getApplicationContext() != null
-                    ? context.getApplicationContext()
-                    : context;
-            // Text-bearing updates wake the snapshot diff. Pin/reorder-only updates still wake;
-            // the reconciler no-ops when text is unchanged.
-            GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "provider-update");
+            Context appContext = appCtx(context);
+            if (!U32HubSyncClient.isConfigured(appContext)) {
+                return;
+            }
+            long rowId = parseClipRowId(uri);
+            String newText = values != null ? values.getAsString("text") : null;
+            Boolean sensitiveOverride = parseSensitiveOverride(values);
+            GboardClipboardSnapshotReconciler.ClipRow oldRow = rowId >= 0L
+                    ? GboardClipboardSnapshotReconciler.getCachedRow(rowId)
+                    : null;
+            Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows = rowId < 0L
+                    ? GboardClipboardSnapshotReconciler.findCachedRowsBySelection(
+                            selection, selectionArgs)
+                    : Collections.emptyMap();
+            PENDING_PROVIDER_UPDATE.set(new PendingUpdate(
+                    appContext, rowId, oldRow, capturedRows, newText, sensitiveOverride));
         } catch (Throwable throwable) {
-            logWarn("Failed to wake clipboard snapshot after provider update", throwable);
+            logWarn("Failed to capture pre-update clipboard snapshot", throwable);
         }
     }
 
     /**
-     * Official Gboard UI/prune delete path ({@code fqr.h(Context, List)}). Wake-only — text for
-     * hub delete comes from the previous snapshot after the mutation commits.
+     * Post-commit update dispatch (0ms delay, zero SQLite queries when row was in RAM snapshot).
+     */
+    public static void afterClipboardProviderUpdate(int updatedRows) {
+        PendingUpdate pending = PENDING_PROVIDER_UPDATE.get();
+        PENDING_PROVIDER_UPDATE.remove();
+        if (pending == null || updatedRows <= 0) {
+            return;
+        }
+        try {
+            if (pending.rowId >= 0L && pending.oldRow != null) {
+                String effectiveText = pending.newText != null
+                        ? pending.newText
+                        : pending.oldRow.text;
+                boolean effectiveSensitive = pending.sensitiveOverride != null
+                        ? pending.sensitiveOverride
+                        : pending.oldRow.sensitive;
+                GboardClipboardSnapshotReconciler.applyUpdateFromHook(
+                        pending.rowId, effectiveText, effectiveSensitive);
+                if (pending.newText != null
+                        && !pending.newText.isEmpty()
+                        && !pending.oldRow.text.isEmpty()
+                        && !pending.oldRow.text.equals(pending.newText)
+                        && !U32HubSyncClient.shouldSuppressLocalUpdate(pending.newText)
+                        && (!effectiveSensitive
+                                || U32HubSyncClient.isSensitiveSyncAllowed(pending.appCtx))) {
+                    U32HubSyncClient.pushEditAsync(
+                            pending.appCtx, pending.oldRow.text, pending.newText);
+                }
+                return;
+            }
+            if (pending.rowId < 0L && !pending.capturedRows.isEmpty()) {
+                for (Map.Entry<Long, GboardClipboardSnapshotReconciler.ClipRow> entry
+                        : pending.capturedRows.entrySet()) {
+                    long id = entry.getKey();
+                    GboardClipboardSnapshotReconciler.ClipRow oldRow = entry.getValue();
+                    String effectiveText = pending.newText != null ? pending.newText : oldRow.text;
+                    boolean effectiveSensitive = pending.sensitiveOverride != null
+                            ? pending.sensitiveOverride
+                            : oldRow.sensitive;
+                    GboardClipboardSnapshotReconciler.applyUpdateFromHook(
+                            id, effectiveText, effectiveSensitive);
+                    if (pending.newText != null
+                            && !pending.newText.isEmpty()
+                            && !oldRow.text.isEmpty()
+                            && !oldRow.text.equals(pending.newText)
+                            && !U32HubSyncClient.shouldSuppressLocalUpdate(pending.newText)
+                            && (!effectiveSensitive
+                                    || U32HubSyncClient.isSensitiveSyncAllowed(pending.appCtx))) {
+                        U32HubSyncClient.pushEditAsync(
+                                pending.appCtx, oldRow.text, pending.newText);
+                    }
+                }
+                return;
+            }
+            GboardClipboardSnapshotReconciler.requestReconcile(
+                    pending.appCtx, "provider-update-after");
+        } catch (Throwable throwable) {
+            logWarn("Failed to dispatch post-update clipboard sync", throwable);
+        }
+    }
+
+    /**
+     * Official Gboard UI/prune delete path ({@code fqr.h(Context, List)}): RAM snapshot pre-capture.
      */
     public static void beforeClipboardClipsDeleted(Object contextObj, Object idsObj) {
         try {
+            PENDING_CLIPS_DELETED.remove();
             if (!(contextObj instanceof Context context)) {
                 return;
             }
-            Context appCtx = context.getApplicationContext() != null
-                    ? context.getApplicationContext()
-                    : context;
-            GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "fqr-h-delete");
+            Context appContext = appCtx(context);
+            if (!U32HubSyncClient.isConfigured(appContext)) {
+                return;
+            }
+            List<Long> ids = extractLongIds(idsObj);
+            Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows =
+                    GboardClipboardSnapshotReconciler.getCachedRows(ids);
+            PENDING_CLIPS_DELETED.set(new PendingClipsDelete(appContext, ids, capturedRows));
         } catch (Throwable throwable) {
-            logWarn("Failed to wake clipboard snapshot after clips deleted", throwable);
+            logWarn("Failed to capture pre-delete clipboard clips", throwable);
         }
     }
 
     /**
-     * Wake-only: outbound delete sync is owned by {@link GboardClipboardSnapshotReconciler}.
-     * Do not resolve text inside {@code ContentProvider.delete}.
+     * Official Gboard UI/prune delete commit hook: dispatches deletes immediately with 0ms delay.
+     */
+    public static void afterClipboardClipsDeleted() {
+        PendingClipsDelete pending = PENDING_CLIPS_DELETED.get();
+        PENDING_CLIPS_DELETED.remove();
+        if (pending == null) {
+            return;
+        }
+        try {
+            if (!pending.capturedRows.isEmpty()
+                    && pending.capturedRows.size() == pending.ids.size()) {
+                GboardClipboardSnapshotReconciler.applyDeletesFromHook(
+                        pending.capturedRows.keySet());
+                for (GboardClipboardSnapshotReconciler.ClipRow row
+                        : pending.capturedRows.values()) {
+                    if (row.text.isEmpty()
+                            || U32HubSyncClient.shouldSuppressLocalDelete(row.text)) {
+                        continue;
+                    }
+                    if (row.sensitive && !U32HubSyncClient.isSensitiveSyncAllowed(pending.appCtx)) {
+                        continue;
+                    }
+                    U32HubSyncClient.rememberLocalDelete(row.text);
+                    U32HubSyncClient.pushDeleteAsync(pending.appCtx, row.text);
+                }
+                return;
+            }
+            if (!pending.ids.isEmpty()) {
+                GboardClipboardSnapshotReconciler.requestReconcile(
+                        pending.appCtx, "fqr-h-delete-after");
+            }
+        } catch (Throwable throwable) {
+            logWarn("Failed to dispatch post-delete clipboard clips sync", throwable);
+        }
+    }
+
+    /**
+     * Pre-delete capture from the RAM snapshot (zero SQLite queries).
      */
     public static void beforeClipboardProviderDelete(
             Object providerObj,
@@ -307,6 +382,7 @@ public final class GboardWebClipboardCaptureBootstrap {
             String selection,
             String[] selectionArgs) {
         try {
+            PENDING_PROVIDER_DELETE.remove();
             if (!(providerObj instanceof ContentProvider provider)) {
                 return;
             }
@@ -314,24 +390,130 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (context == null) {
                 return;
             }
-            Context appCtx = context.getApplicationContext() != null
-                    ? context.getApplicationContext()
-                    : context;
-            GboardClipboardSnapshotReconciler.requestReconcile(appCtx, "provider-delete");
+            Context appContext = appCtx(context);
+            if (!U32HubSyncClient.isConfigured(appContext)) {
+                return;
+            }
+            long rowId = parseClipRowId(uri);
+            Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows =
+                    new LinkedHashMap<>();
+            if (rowId >= 0L) {
+                GboardClipboardSnapshotReconciler.ClipRow row =
+                        GboardClipboardSnapshotReconciler.getCachedRow(rowId);
+                if (row != null) {
+                    capturedRows.put(rowId, row);
+                }
+            } else {
+                capturedRows.putAll(GboardClipboardSnapshotReconciler.findCachedRowsBySelection(
+                        selection, selectionArgs));
+            }
+            PENDING_PROVIDER_DELETE.set(new PendingDelete(appContext, capturedRows));
         } catch (Throwable throwable) {
-            logWarn("Failed to wake clipboard snapshot after provider delete", throwable);
+            logWarn("Failed to capture pre-delete provider snapshot", throwable);
+        }
+    }
+
+    /**
+     * Post-delete dispatch (0ms delay). Defers to {@link #afterClipboardClipsDeleted()} when
+     * invoked inside {@code fqr.h}.
+     */
+    public static void afterClipboardProviderDelete(int deletedRows) {
+        PendingDelete pending = PENDING_PROVIDER_DELETE.get();
+        PENDING_PROVIDER_DELETE.remove();
+        if (pending == null || deletedRows <= 0) {
+            return;
+        }
+        try {
+            if (PENDING_CLIPS_DELETED.get() != null) {
+                return;
+            }
+            if (!pending.capturedRows.isEmpty()) {
+                GboardClipboardSnapshotReconciler.applyDeletesFromHook(
+                        pending.capturedRows.keySet());
+                for (GboardClipboardSnapshotReconciler.ClipRow row
+                        : pending.capturedRows.values()) {
+                    if (row.text.isEmpty()
+                            || U32HubSyncClient.shouldSuppressLocalDelete(row.text)) {
+                        continue;
+                    }
+                    if (row.sensitive && !U32HubSyncClient.isSensitiveSyncAllowed(pending.appCtx)) {
+                        continue;
+                    }
+                    U32HubSyncClient.rememberLocalDelete(row.text);
+                    U32HubSyncClient.pushDeleteAsync(pending.appCtx, row.text);
+                }
+                return;
+            }
+            GboardClipboardSnapshotReconciler.requestReconcile(
+                    pending.appCtx, "provider-delete-after");
+        } catch (Throwable throwable) {
+            logWarn("Failed to dispatch post-delete provider sync", throwable);
         }
     }
 
     /** Clears in-memory outbound caches (unit tests only). */
     public static void clearClipTextCacheForTests() {
+        PENDING_PROVIDER_UPDATE.remove();
+        PENDING_PROVIDER_DELETE.remove();
+        PENDING_CLIPS_DELETED.remove();
+        windowVisible = false;
+        U32HubSyncClient.clearForTests();
         GboardClipboardSnapshotReconciler.clearForTests();
     }
 
+    private static long parseClipRowId(Uri uri) {
+        if (uri == null) {
+            return -1L;
+        }
+        try {
+            return ContentUris.parseId(uri);
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private static boolean isSensitiveValue(ContentValues values) {
+        Boolean boolVal = parseSensitiveOverride(values);
+        return boolVal != null && boolVal;
+    }
+
+    private static Boolean parseSensitiveOverride(ContentValues values) {
+        if (values == null || !values.containsKey("sensitive")) {
+            return null;
+        }
+        Object raw = values.get("sensitive");
+        if (raw instanceof Boolean b) {
+            return b;
+        }
+        if (raw instanceof Number n) {
+            return n.intValue() != 0;
+        }
+        if (raw instanceof String s) {
+            return "1".equals(s) || "true".equalsIgnoreCase(s);
+        }
+        return null;
+    }
+
+    private static List<Long> extractLongIds(Object idsObj) {
+        if (!(idsObj instanceof List<?> rawList) || rawList.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<Long> ids = new ArrayList<>(rawList.size());
+        for (Object item : rawList) {
+            if (item instanceof Number n) {
+                ids.add(n.longValue());
+            }
+        }
+        return ids;
+    }
+
+    private static Context appCtx(Context context) {
+        Context app = context.getApplicationContext();
+        return app != null ? app : context;
+    }
+
     private static void ensureClipboardListenerInstalled(Context context) {
-        Context appContext = context.getApplicationContext() != null
-                ? context.getApplicationContext()
-                : context;
+        Context appContext = appCtx(context);
         synchronized (LISTENER_LOCK) {
             if (installedContext == appContext && installedListener != null) {
                 return;
@@ -487,6 +669,57 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
         } catch (Throwable ignored) {
             // Best effort.
+        }
+    }
+
+    private static final class PendingUpdate {
+        final Context appCtx;
+        final long rowId;
+        final GboardClipboardSnapshotReconciler.ClipRow oldRow;
+        final Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows;
+        final String newText;
+        final Boolean sensitiveOverride;
+
+        PendingUpdate(
+                Context appCtx,
+                long rowId,
+                GboardClipboardSnapshotReconciler.ClipRow oldRow,
+                Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows,
+                String newText,
+                Boolean sensitiveOverride) {
+            this.appCtx = appCtx;
+            this.rowId = rowId;
+            this.oldRow = oldRow;
+            this.capturedRows = capturedRows;
+            this.newText = newText;
+            this.sensitiveOverride = sensitiveOverride;
+        }
+    }
+
+    private static final class PendingDelete {
+        final Context appCtx;
+        final Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows;
+
+        PendingDelete(
+                Context appCtx,
+                Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows) {
+            this.appCtx = appCtx;
+            this.capturedRows = capturedRows;
+        }
+    }
+
+    private static final class PendingClipsDelete {
+        final Context appCtx;
+        final List<Long> ids;
+        final Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows;
+
+        PendingClipsDelete(
+                Context appCtx,
+                List<Long> ids,
+                Map<Long, GboardClipboardSnapshotReconciler.ClipRow> capturedRows) {
+            this.appCtx = appCtx;
+            this.ids = ids;
+            this.capturedRows = capturedRows;
         }
     }
 

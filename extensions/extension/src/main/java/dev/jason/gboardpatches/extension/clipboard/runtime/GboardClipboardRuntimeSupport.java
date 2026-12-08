@@ -705,6 +705,7 @@ final class GboardClipboardRuntimeSupport {
         final Field dataHandlerDisabledField;
         final Field dataHandlerCountField;
         final Field adapterContextField;
+        final Field adapterRecyclerField;
         final Field adapterItemsField;
         final Field adapterRecentCountField;
         final Field adapterPinnedVisibleCountField;
@@ -753,6 +754,7 @@ final class GboardClipboardRuntimeSupport {
             dataHandlerDisabledField = declaredField(dataHandlerClass, "f");
             dataHandlerCountField = declaredField(dataHandlerClass, "g");
             adapterContextField = declaredField(adapterClass, "e");
+            adapterRecyclerField = declaredField(adapterClass, "j");
             adapterItemsField = declaredField(adapterClass, "n");
             adapterRecentCountField = declaredField(adapterClass, "o");
             adapterPinnedVisibleCountField = declaredField(adapterClass, "z");
