@@ -84,6 +84,22 @@ public final class GboardFrostedGlassSettingsRuntime {
         }
     }
 
+    public static int gpuKeepAliveFps() {
+        try {
+            return GboardFrostedGlassSettings.readGpuKeepAliveFps(prefs());
+        } catch (Throwable ignored) {
+            return GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_FPS;
+        }
+    }
+
+    public static boolean isGpuKeepAliveIdleCutbackEnabled() {
+        try {
+            return GboardFrostedGlassSettings.readGpuKeepAliveIdleCutback(prefs());
+        } catch (Throwable ignored) {
+            return GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_IDLE_CUTBACK;
+        }
+    }
+
     public static boolean isPreferWindowBlurEnabled() {
         try {
             return GboardFrostedGlassSettings.readPreferWindowBlur(prefs());

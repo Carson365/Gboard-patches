@@ -25,6 +25,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
@@ -435,6 +436,8 @@ public final class GboardFrostedGlassRuntime {
             try {
                 // The single per-frame unlock query; a locked frame skips without disposing.
                 if (isCurrent(window, state) && !state.hiding && isUserUnlocked(context)) {
+                    state.lastUiActivityAt = SystemClock.uptimeMillis();
+                    state.gpuIdlePaused = false;
                     applyUnlocked(window, context, state);
                     if (state.blurCommitPending && isCurrent(window, state) && !state.hiding) {
                         state.blurCommitPending = false;
@@ -490,6 +493,8 @@ public final class GboardFrostedGlassRuntime {
         resumeFromHide(state);
         state.settingsLoaded = false;
         state.structureDirty = true;
+        state.lastUiActivityAt = SystemClock.uptimeMillis();
+        state.gpuIdlePaused = false;
         installDecorLayoutObserver(window, context, decor, state);
         verifyAndApply(window, context, state);
     }
@@ -528,6 +533,9 @@ public final class GboardFrostedGlassRuntime {
                 state.navigationEnabled = GboardFrostedGlassSettingsRuntime.isSeamlessNavBarEnabled();
                 state.navPaddingPercent = navPaddingPercent;
                 state.gpuKeepAlive = GboardFrostedGlassSettingsRuntime.isGpuKeepAliveEnabled();
+                state.gpuKeepAliveFps = GboardFrostedGlassSettingsRuntime.gpuKeepAliveFps();
+                state.gpuKeepAliveIdleCutback =
+                        GboardFrostedGlassSettingsRuntime.isGpuKeepAliveIdleCutbackEnabled();
                 state.settingsLoaded = true;
                 state.settingsLoadedAt = SystemClock.uptimeMillis();
             }
@@ -1880,6 +1888,16 @@ public final class GboardFrostedGlassRuntime {
         int customKeyOpacity = -1;
         int navPaddingPercent = 100;
         boolean gpuKeepAlive;
+        int gpuKeepAliveFps = GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_FPS;
+        boolean gpuKeepAliveIdleCutback = GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_IDLE_CUTBACK;
+        long lastUiActivityAt;
+        boolean gpuIdlePaused;
+        int pinnedSurfaceFps = -1;
+        Surface pinnedSurface;
+        PowerManager powerManager;
+        long lastPowerCheckAt;
+        boolean cachedInteractive = true;
+        boolean cachedPowerSave;
         int localRadiusPx;
         GboardFrostedGlassShape localShape;
         GboardFrostedGlassShape windowShape;
@@ -2057,12 +2075,55 @@ public final class GboardFrostedGlassRuntime {
         return null;
     }
 
+    static int computeKeepAliveFps(
+            int targetFps, boolean idleCutback, long idleMs, boolean powerSave, int radiusPx) {
+        if (radiusPx <= 0) return 0;
+        int clamped = Math.max(GboardFrostedGlassSettings.MIN_GPU_KEEPALIVE_FPS,
+                Math.min(GboardFrostedGlassSettings.MAX_GPU_KEEPALIVE_FPS, targetFps));
+        if (!idleCutback) {
+            return powerSave ? Math.min(clamped, 15) : clamped;
+        }
+        long stepDownMs = powerSave ? 400L : 800L;
+        long pauseMs = powerSave ? 1200L : 2500L;
+        if (idleMs >= pauseMs) return 0;
+        if (idleMs >= stepDownMs) {
+            int halved = Math.max(4, clamped / 2);
+            int cap = powerSave ? 10 : 14;
+            return Math.max(1, Math.min(clamped, Math.min(cap, halved)));
+        }
+        return powerSave ? Math.min(clamped, 12) : clamped;
+    }
+
+    private static void refreshPowerState(Context context, State state, long now) {
+        if (context == null || (state.lastPowerCheckAt != 0L && now - state.lastPowerCheckAt < 1000L)) {
+            return;
+        }
+        state.lastPowerCheckAt = now;
+        try {
+            if (state.powerManager == null) {
+                state.powerManager = context.getSystemService(PowerManager.class);
+            }
+            if (state.powerManager != null) {
+                state.cachedInteractive = state.powerManager.isInteractive();
+                state.cachedPowerSave = state.powerManager.isPowerSaveMode();
+            }
+        } catch (Throwable ignored) {
+            state.cachedInteractive = true;
+            state.cachedPowerSave = false;
+        }
+    }
+
     private static void updateGpuKeepAlive(View decor, State state) {
-        if (!state.gpuKeepAlive || !state.applied || state.hiding || decor == null) {
+        if (!state.gpuKeepAlive || !state.applied || state.hiding
+                || state.radiusPx <= 0 || decor == null) {
             stopGpuKeepAlive(state);
             return;
         }
+        if (state.lastUiActivityAt == 0L) {
+            state.lastUiActivityAt = SystemClock.uptimeMillis();
+        }
         if (state.gpuKeepAliveTick != null) return;
+        state.gpuIdlePaused = false;
         if (state.gpuKeepAliveView == null && decor instanceof ViewGroup group) {
             SurfaceView sv = new SurfaceView(decor.getContext());
             sv.setZOrderOnTop(false);
@@ -2074,13 +2135,16 @@ public final class GboardFrostedGlassRuntime {
             sv.getHolder().addCallback(new SurfaceHolder.Callback() {
                 @Override public void surfaceCreated(SurfaceHolder holder) {
                     state.gpuSurfaceReady = true;
-                    pinSurfaceFrameRate(holder.getSurface());
+                    int initialFps = state.gpuIdlePaused ? 0 : state.gpuKeepAliveFps;
+                    updateSurfaceFrameRate(state, holder.getSurface(), initialFps);
                 }
                 @Override public void surfaceChanged(SurfaceHolder holder, int f, int w, int h) {
                     state.gpuSurfaceReady = true;
                 }
                 @Override public void surfaceDestroyed(SurfaceHolder holder) {
                     state.gpuSurfaceReady = false;
+                    state.pinnedSurface = null;
+                    state.pinnedSurfaceFps = -1;
                 }
             });
             group.addView(sv, 0, new ViewGroup.LayoutParams(1, 1));
@@ -2090,14 +2154,51 @@ public final class GboardFrostedGlassRuntime {
         Runnable[] slot = new Runnable[1];
         Runnable tick = () -> cleanupStep(() -> {
             if (state.gpuKeepAliveTick != slot[0]) return;
-            if (!state.gpuKeepAlive || !state.applied || state.hiding
-                    || !decor.isAttachedToWindow()) {
+            if (!state.gpuKeepAlive || !state.applied || state.hiding || state.radiusPx <= 0
+                    || !decor.isAttachedToWindow()
+                    || decor.getWindowVisibility() != View.VISIBLE
+                    || !decor.isShown()) {
                 stopGpuKeepAlive(state);
+                return;
+            }
+            long now = SystemClock.uptimeMillis();
+            refreshPowerState(decor.getContext(), state, now);
+            if (!state.cachedInteractive) {
+                stopGpuKeepAlive(state);
+                return;
+            }
+            long idleMs = Math.max(0L, now - state.lastUiActivityAt);
+            int effectiveFps = computeKeepAliveFps(
+                    state.gpuKeepAliveFps,
+                    state.gpuKeepAliveIdleCutback,
+                    idleMs,
+                    state.cachedPowerSave,
+                    state.radiusPx);
+            if (effectiveFps <= 0) {
+                state.gpuKeepAliveTick = null;
+                state.gpuKeepAliveHost = null;
+                state.gpuIdlePaused = true;
+                if (state.gpuKeepAliveView instanceof SurfaceView sv && state.gpuSurfaceReady) {
+                    try {
+                        updateSurfaceFrameRate(state, sv.getHolder().getSurface(), 0);
+                        Canvas canvas = sv.getHolder().lockCanvas();
+                        if (canvas != null) {
+                            try {
+                                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR);
+                            } finally {
+                                sv.getHolder().unlockCanvasAndPost(canvas);
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        state.gpuSurfaceReady = false;
+                    }
+                }
                 return;
             }
             flip[0] = !flip[0];
             if (state.gpuKeepAliveView instanceof SurfaceView sv && state.gpuSurfaceReady) {
                 try {
+                    updateSurfaceFrameRate(state, sv.getHolder().getSurface(), effectiveFps);
                     Canvas canvas = sv.getHolder().lockCanvas();
                     if (canvas != null) {
                         try {
@@ -2110,7 +2211,12 @@ public final class GboardFrostedGlassRuntime {
                     state.gpuSurfaceReady = false;
                 }
             }
-            decor.postOnAnimation(slot[0]);
+            if (effectiveFps >= 110) {
+                decor.postOnAnimation(slot[0]);
+            } else {
+                long delayMs = Math.max(8L, Math.round(1000.0 / effectiveFps));
+                decor.postOnAnimationDelayed(slot[0], delayMs);
+            }
         });
         slot[0] = tick;
         state.gpuKeepAliveTick = tick;
@@ -2118,23 +2224,32 @@ public final class GboardFrostedGlassRuntime {
         decor.postOnAnimation(tick);
     }
 
-    private static void pinSurfaceFrameRate(Surface surface) {
+    private static void updateSurfaceFrameRate(State state, Surface surface, int targetFps) {
         if (surface == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        if (state.pinnedSurface == surface && state.pinnedSurfaceFps == targetFps) return;
+        state.pinnedSurface = surface;
+        state.pinnedSurfaceFps = targetFps;
+        int compat = targetFps >= 120 ? 1 : 0;
+        int strategy = targetFps >= 120 ? 1 : 0;
+        float rate = targetFps <= 0 ? 0f : (float) targetFps;
         try {
             Method m = Surface.class.getMethod("setFrameRate", float.class, int.class, int.class);
-            m.invoke(surface, 120f, 1, 1);
+            m.invoke(surface, rate, compat, strategy);
         } catch (Throwable ignored) {
             try {
                 Method m = Surface.class.getMethod("setFrameRate", float.class, int.class);
-                m.invoke(surface, 120f, 1);
+                m.invoke(surface, rate, compat);
             } catch (Throwable ignored2) {
-                // Best-effort refresh-rate pin on API 30+.
+                // Best-effort refresh-rate vote on API 30+.
             }
         }
     }
 
     private static void stopGpuKeepAlive(State state) {
         state.gpuSurfaceReady = false;
+        state.gpuIdlePaused = false;
+        state.pinnedSurface = null;
+        state.pinnedSurfaceFps = -1;
         Runnable pending = state.gpuKeepAliveTick;
         View host = state.gpuKeepAliveHost;
         state.gpuKeepAliveTick = null;

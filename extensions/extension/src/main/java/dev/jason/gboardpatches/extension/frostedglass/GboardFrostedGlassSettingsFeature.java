@@ -160,15 +160,43 @@ public final class GboardFrostedGlassSettingsFeature
                         GboardPatchesSettingsContract.refresh(host);
                         requestRestart(host);
                     }));
+            boolean gpuKeepAlive = GboardFrostedGlassSettings.readGpuKeepAlive(preferences);
             rows.add(new GboardPatchesSettingsContract.ToggleRow(
                     "Keep GPU blur active (Pixel flicker test)",
-                    "Keeps a tiny translucent SurfaceView layer redrawing behind the keyboard and pins 120Hz while open for Tensor blur flicker (#58).",
+                    "Keeps a 1x1 translucent SurfaceView layer behind the keyboard to reduce Tensor blur flicker (#58). Uses zero power when hidden or paused.",
                     enabled,
-                    GboardFrostedGlassSettings.readGpuKeepAlive(preferences),
+                    gpuKeepAlive,
                     value -> {
                         GboardFrostedGlassSettings.writeGpuKeepAlive(context, value);
                         GboardPatchesSettingsContract.refresh(host);
                     }));
+            if (gpuKeepAlive) {
+                int keepAliveFps = GboardFrostedGlassSettings.readGpuKeepAliveFps(preferences);
+                rows.add(new GboardPatchesSettingsContract.SliderRow(
+                        "GPU keepalive rate",
+                        "Target updates/sec while typing (lower = less GPU blur & better battery; under 120 lets Pixel ARR drop from 120 Hz).",
+                        GboardFrostedGlassSettings.MIN_GPU_KEEPALIVE_FPS,
+                        GboardFrostedGlassSettings.MAX_GPU_KEEPALIVE_FPS,
+                        1,
+                        keepAliveFps,
+                        enabled,
+                        fps -> fps + " fps",
+                        value -> {
+                            GboardFrostedGlassSettings.writeGpuKeepAliveFps(context, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        })
+                        .setDefaultValue(GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_FPS, "Reset")
+                        .setRangeLabels("1 fps", "120 fps"));
+                rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                        "Cut back aggressively when idle",
+                        "Halves rate after 0.8s without typing, pauses to 0 fps after 2.5s idle or screen off, and scales down further on Battery Saver.",
+                        enabled,
+                        GboardFrostedGlassSettings.readGpuKeepAliveIdleCutback(preferences),
+                        value -> {
+                            GboardFrostedGlassSettings.writeGpuKeepAliveIdleCutback(context, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        }));
+            }
             return new GboardPatchesSettingsContract.Screen(
                     entryTitle,
                     headerBadge,

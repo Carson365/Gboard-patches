@@ -32,5 +32,29 @@ public final class GboardFrostedGlassSettingsTest {
         assertTrue(GboardFrostedGlassSettings.readGpuKeepAlive(prefs));
         assertTrue(GboardFrostedGlassSettings.writePreferWindowBlur(ctx, true));
         assertTrue(GboardFrostedGlassSettings.readPreferWindowBlur(prefs));
+
+        assertEquals(GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_FPS,
+                GboardFrostedGlassSettings.readGpuKeepAliveFps(prefs));
+        assertTrue(GboardFrostedGlassSettings.readGpuKeepAliveIdleCutback(prefs));
+        assertTrue(GboardFrostedGlassSettings.writeGpuKeepAliveFps(ctx, 200));
+        assertEquals(120, GboardFrostedGlassSettings.readGpuKeepAliveFps(prefs));
+        assertTrue(GboardFrostedGlassSettings.writeGpuKeepAliveFps(ctx, 0));
+        assertEquals(1, GboardFrostedGlassSettings.readGpuKeepAliveFps(prefs));
+        assertTrue(GboardFrostedGlassSettings.writeGpuKeepAliveFps(ctx, 30));
+        assertEquals(30, GboardFrostedGlassSettings.readGpuKeepAliveFps(prefs));
+        assertTrue(GboardFrostedGlassSettings.writeGpuKeepAliveIdleCutback(ctx, false));
+        assertFalse(GboardFrostedGlassSettings.readGpuKeepAliveIdleCutback(prefs));
+    }
+
+    @Test public void keepAliveFpsCutsBackOnIdlePowerSaveAndZeroBlur() {
+        assertEquals(0, GboardFrostedGlassRuntime.computeKeepAliveFps(60, true, 0L, false, 0));
+        assertEquals(60, GboardFrostedGlassRuntime.computeKeepAliveFps(60, true, 200L, false, 32));
+        assertEquals(14, GboardFrostedGlassRuntime.computeKeepAliveFps(60, true, 900L, false, 32));
+        assertEquals(10, GboardFrostedGlassRuntime.computeKeepAliveFps(20, true, 900L, false, 32));
+        assertEquals(0, GboardFrostedGlassRuntime.computeKeepAliveFps(60, true, 2500L, false, 32));
+        assertEquals(12, GboardFrostedGlassRuntime.computeKeepAliveFps(60, true, 100L, true, 32));
+        assertEquals(0, GboardFrostedGlassRuntime.computeKeepAliveFps(60, true, 1200L, true, 32));
+        assertEquals(60, GboardFrostedGlassRuntime.computeKeepAliveFps(60, false, 5000L, false, 32));
+        assertEquals(15, GboardFrostedGlassRuntime.computeKeepAliveFps(60, false, 5000L, true, 32));
     }
 }

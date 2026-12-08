@@ -20,6 +20,12 @@ public final class GboardFrostedGlassSettings {
     public static final int DEFAULT_NAV_PADDING_PERCENT = 100;
     public static final String PREF_KEY_GPU_KEEPALIVE = "pref_frosted_glass_gpu_keepalive";
     public static final boolean DEFAULT_GPU_KEEPALIVE = false;
+    public static final String PREF_KEY_GPU_KEEPALIVE_FPS = "pref_frosted_glass_gpu_keepalive_fps";
+    public static final int MIN_GPU_KEEPALIVE_FPS = 1;
+    public static final int MAX_GPU_KEEPALIVE_FPS = 120;
+    public static final int DEFAULT_GPU_KEEPALIVE_FPS = 20;
+    public static final String PREF_KEY_GPU_KEEPALIVE_IDLE_CUTBACK = "pref_frosted_glass_gpu_keepalive_idle_cutback";
+    public static final boolean DEFAULT_GPU_KEEPALIVE_IDLE_CUTBACK = true;
     public static final String PREF_KEY_PREFER_WINDOW_BLUR = "pref_frosted_glass_prefer_window_blur";
     public static final boolean DEFAULT_PREFER_WINDOW_BLUR = false;
     private static final String PREF_KEY_HEADER_ALPHA = "pref_frosted_glass_header_alpha";
@@ -120,6 +126,28 @@ public final class GboardFrostedGlassSettings {
 
     public static boolean readGpuKeepAlive(SharedPreferences preferences) {
         return readBoolean(preferences, PREF_KEY_GPU_KEEPALIVE, DEFAULT_GPU_KEEPALIVE);
+    }
+
+    public static int readGpuKeepAliveFps(SharedPreferences preferences) {
+        if (preferences == null) return DEFAULT_GPU_KEEPALIVE_FPS;
+        Object raw = preferences.getAll().get(PREF_KEY_GPU_KEEPALIVE_FPS);
+        if (raw == null) return DEFAULT_GPU_KEEPALIVE_FPS;
+        try {
+            int value = raw instanceof Number number
+                    ? number.intValue() : Integer.parseInt(String.valueOf(raw));
+            return sanitizeGpuKeepAliveFps(value);
+        } catch (Throwable ignored) {
+            return DEFAULT_GPU_KEEPALIVE_FPS;
+        }
+    }
+
+    public static int sanitizeGpuKeepAliveFps(int value) {
+        return Math.max(MIN_GPU_KEEPALIVE_FPS, Math.min(MAX_GPU_KEEPALIVE_FPS, value));
+    }
+
+    public static boolean readGpuKeepAliveIdleCutback(SharedPreferences preferences) {
+        return readBoolean(preferences, PREF_KEY_GPU_KEEPALIVE_IDLE_CUTBACK,
+                DEFAULT_GPU_KEEPALIVE_IDLE_CUTBACK);
     }
 
     public static boolean readPreferWindowBlur(SharedPreferences preferences) {
@@ -282,6 +310,22 @@ public final class GboardFrostedGlassSettings {
         }
         return editor(context)
                 .putBoolean(PREF_KEY_GPU_KEEPALIVE, enabled).commit();
+    }
+
+    public static boolean writeGpuKeepAliveFps(Context context, int fps) {
+        if (context == null) {
+            return false;
+        }
+        return editor(context)
+                .putInt(PREF_KEY_GPU_KEEPALIVE_FPS, sanitizeGpuKeepAliveFps(fps)).commit();
+    }
+
+    public static boolean writeGpuKeepAliveIdleCutback(Context context, boolean enabled) {
+        if (context == null) {
+            return false;
+        }
+        return editor(context)
+                .putBoolean(PREF_KEY_GPU_KEEPALIVE_IDLE_CUTBACK, enabled).commit();
     }
 
     public static boolean writePreferWindowBlur(Context context, boolean enabled) {
