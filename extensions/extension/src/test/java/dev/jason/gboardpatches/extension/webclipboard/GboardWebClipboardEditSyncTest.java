@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentProvider;
 import android.content.ContentUris;
@@ -15,18 +16,22 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
-import com.sun.net.httpserver.HttpServer;
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedInputStream;
+import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -40,7 +45,6 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
-import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
 import org.robolectric.shadows.ShadowLooper;
@@ -49,7 +53,7 @@ import org.robolectric.shadows.ShadowLooper;
 @Config(sdk = 33, manifest = Config.NONE)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 public final class GboardWebClipboardEditSyncTest {
-    private HttpServer server;
+    private TestHttpServer server;
 
     @Before
     public void clearClipTextCache() {
@@ -60,7 +64,7 @@ public final class GboardWebClipboardEditSyncTest {
     public void stopServer() {
         U32HubSyncClient.stopSse();
         if (server != null) {
-            server.stop(0);
+            server.close();
             server = null;
         }
     }
@@ -118,21 +122,19 @@ public final class GboardWebClipboardEditSyncTest {
     @Test
     public void beforeAndAfterUpdateDispatchEditImmediatelyWithZeroSqliteQueries() throws Exception {
         List<String> requests = new CopyOnWriteArrayList<>();
-        CountDownLatch editLatch = new CountDownLatch(1);
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/clip/api/edit", exchange -> {
-            requests.add(readBody(exchange.getRequestBody()));
-            byte[] resp = "{\"item\":{\"ts_ms\":1000}}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
-            editLatch.countDown();
+        CountDownLatch firstEditLatch = new CountDownLatch(1);
+        CountDownLatch secondEditLatch = new CountDownLatch(2);
+        server = new TestHttpServer();
+        server.route("/clip/api/edit", (req, out) -> {
+            requests.add(req.body);
+            sendJson(out, 200, "{\"item\":{\"ts_ms\":1000}}");
+            firstEditLatch.countDown();
+            secondEditLatch.countDown();
         });
         server.start();
 
         Context app = RuntimeEnvironment.getApplication();
-        configureHub(app, "http://127.0.0.1:" + server.getAddress().getPort());
+        configureHub(app, "http://127.0.0.1:" + server.port());
 
         Map<Long, GboardClipboardSnapshotReconciler.ClipRow> seed = new LinkedHashMap<>();
         seed.put(42L, new GboardClipboardSnapshotReconciler.ClipRow("before edit", false));
@@ -143,21 +145,9 @@ public final class GboardWebClipboardEditSyncTest {
         ContentProvider provider = new StubClipProvider(queryCalls);
         provider.attachInfo(app, null);
 
-        // Even if lastPushedSha already matches old or new text, pushEditAsync must NOT be suppressed.
+        // Even if lastPushedSha already matches newText, pushEditAsync must NOT be suppressed.
         U32HubSyncClient.pushEditAsync(app, "seed-other", "after edit");
-        // Reset server latch after checking edit dispatch from before+after hook.
-        CountDownLatch secondEditLatch = new CountDownLatch(1);
-        server.removeContext("/clip/api/edit");
-        server.createContext("/clip/api/edit", exchange -> {
-            requests.add(readBody(exchange.getRequestBody()));
-            byte[] resp = "{\"item\":{\"ts_ms\":1001}}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
-            secondEditLatch.countDown();
-        });
-        assertTrue(editLatch.await(5, TimeUnit.SECONDS));
+        assertTrue(firstEditLatch.await(5, TimeUnit.SECONDS));
 
         Uri rowUri = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips/42");
         ContentValues edited = new ContentValues();
@@ -179,20 +169,16 @@ public final class GboardWebClipboardEditSyncTest {
             throws Exception {
         List<String> deleteBodies = new CopyOnWriteArrayList<>();
         CountDownLatch deleteLatch = new CountDownLatch(1);
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/clip/api/delete", exchange -> {
-            deleteBodies.add(readBody(exchange.getRequestBody()));
-            byte[] resp = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
+        server = new TestHttpServer();
+        server.route("/clip/api/delete", (req, out) -> {
+            deleteBodies.add(req.body);
+            sendJson(out, 200, "{\"ok\":true}");
             deleteLatch.countDown();
         });
         server.start();
 
         Context app = RuntimeEnvironment.getApplication();
-        configureHub(app, "http://127.0.0.1:" + server.getAddress().getPort());
+        configureHub(app, "http://127.0.0.1:" + server.port());
 
         Map<Long, GboardClipboardSnapshotReconciler.ClipRow> seed = new LinkedHashMap<>();
         seed.put(55L, new GboardClipboardSnapshotReconciler.ClipRow("delete immediately", false));
@@ -225,33 +211,29 @@ public final class GboardWebClipboardEditSyncTest {
         AtomicInteger sinceCalls = new AtomicInteger();
         CountDownLatch secondSince = new CountDownLatch(2);
         CountDownLatch sseConnected = new CountDownLatch(1);
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/clip/api/since", exchange -> {
+        server = new TestHttpServer();
+        server.route("/clip/api/since", (req, out) -> {
             sinceCalls.incrementAndGet();
-            byte[] resp = "{\"server_ts_ms\":5000,\"items\":[]}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
+            sendJson(out, 200, "{\"server_ts_ms\":5000,\"items\":[]}");
             secondSince.countDown();
         });
-        server.createContext("/clip/api/events", exchange -> {
-            exchange.getResponseHeaders().add("Content-Type", "text/event-stream");
-            exchange.sendResponseHeaders(200, 0);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(": connected\n\n".getBytes(StandardCharsets.UTF_8));
-                os.flush();
-                sseConnected.countDown();
-                try {
-                    Thread.sleep(2000L);
-                } catch (InterruptedException ignored) {
-                }
+        server.route("/clip/api/events", (req, out) -> {
+            byte[] header = ("HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: text/event-stream\r\n"
+                    + "Connection: close\r\n\r\n"
+                    + ": connected\n\n").getBytes(StandardCharsets.UTF_8);
+            out.write(header);
+            out.flush();
+            sseConnected.countDown();
+            try {
+                Thread.sleep(2000L);
+            } catch (InterruptedException ignored) {
             }
         });
         server.start();
 
         Context app = RuntimeEnvironment.getApplication();
-        configureHub(app, "http://127.0.0.1:" + server.getAddress().getPort());
+        configureHub(app, "http://127.0.0.1:" + server.port());
 
         GboardWebClipboardCaptureBootstrap.onWindowShown(app);
         assertTrue(sseConnected.await(5, TimeUnit.SECONDS));
@@ -322,8 +304,7 @@ public final class GboardWebClipboardEditSyncTest {
         configureHub(app, "http://127.0.0.1:9");
 
         ClipboardManager cm = app.getSystemService(ClipboardManager.class);
-        Shadows.shadowOf(cm).setPrimaryClip(
-                android.content.ClipData.newPlainText("local", "untouched-primary"));
+        cm.setPrimaryClip(ClipData.newPlainText("local", "untouched-primary"));
 
         InMemoryClipProvider provider = new InMemoryClipProvider();
         provider.rows.put(9L, "before-remote-edit");
@@ -350,24 +331,14 @@ public final class GboardWebClipboardEditSyncTest {
 
     @Test
     public void httpRequestReturnsNullOnNon2xxAndSucceedsOn200() throws Exception {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/clip/api/fail", exchange -> {
-            byte[] resp = "{\"error\":\"bad token\"}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(401, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
-        });
-        server.createContext("/clip/api/ok", exchange -> {
-            byte[] resp = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200, resp.length);
-            try (OutputStream os = exchange.getResponseBody()) {
-                os.write(resp);
-            }
-        });
+        server = new TestHttpServer();
+        server.route("/clip/api/fail", (req, out) ->
+                sendJson(out, 401, "{\"error\":\"bad token\"}"));
+        server.route("/clip/api/ok", (req, out) ->
+                sendJson(out, 200, "{\"ok\":true}"));
         server.start();
 
-        String base = "http://127.0.0.1:" + server.getAddress().getPort();
+        String base = "http://127.0.0.1:" + server.port();
         assertNull(U32HubSyncClient.httpRequest(
                 base + "/clip/api/fail", "GET", "secret_tok", null, null, null, null));
         assertEquals("{\"ok\":true}", U32HubSyncClient.httpRequest(
@@ -458,14 +429,16 @@ public final class GboardWebClipboardEditSyncTest {
         WebClipboardPreferences.setHubDevice(prefs, "phone");
     }
 
-    private static String readBody(InputStream is) throws Exception {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        byte[] buf = new byte[1024];
-        int n;
-        while ((n = is.read(buf)) >= 0) {
-            baos.write(buf, 0, n);
-        }
-        return baos.toString(StandardCharsets.UTF_8);
+    private static void sendJson(OutputStream out, int status, String json) throws IOException {
+        byte[] body = json.getBytes(StandardCharsets.UTF_8);
+        String reason = status == 200 ? "OK" : "Error";
+        String headers = "HTTP/1.1 " + status + " " + reason + "\r\n"
+                + "Content-Type: application/json\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(headers.getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
     }
 
     private static String sha256Hex(String text) {
@@ -479,6 +452,125 @@ public final class GboardWebClipboardEditSyncTest {
             return sb.toString();
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private interface RouteHandler {
+        void handle(HttpRequest req, OutputStream out) throws Exception;
+    }
+
+    private static final class HttpRequest {
+        final String path;
+        final String body;
+
+        HttpRequest(String path, String body) {
+            this.path = path;
+            this.body = body;
+        }
+    }
+
+    private static final class TestHttpServer implements Closeable {
+        private final ServerSocket socket;
+        private final Map<String, RouteHandler> routes = new ConcurrentHashMap<>();
+        private volatile boolean running;
+
+        TestHttpServer() throws IOException {
+            this.socket = new ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"));
+        }
+
+        void route(String path, RouteHandler handler) {
+            routes.put(path, handler);
+        }
+
+        int port() {
+            return socket.getLocalPort();
+        }
+
+        void start() {
+            running = true;
+            Thread t = new Thread(() -> {
+                while (running) {
+                    try {
+                        Socket client = socket.accept();
+                        Thread worker = new Thread(() -> handleClient(client), "TestHttpWorker");
+                        worker.setDaemon(true);
+                        worker.start();
+                    } catch (IOException e) {
+                        if (running) {
+                            break;
+                        }
+                    }
+                }
+            }, "TestHttpAccept");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private void handleClient(Socket client) {
+            try (Socket s = client) {
+                InputStream rawIn = new BufferedInputStream(s.getInputStream());
+                String headerBlock = readHeaders(rawIn);
+                if (headerBlock.isEmpty()) {
+                    return;
+                }
+                String[] lines = headerBlock.split("\r\n");
+                String[] reqLine = lines[0].split(" ");
+                String fullTarget = reqLine.length > 1 ? reqLine[1] : "/";
+                int q = fullTarget.indexOf('?');
+                String path = q >= 0 ? fullTarget.substring(0, q) : fullTarget;
+                int contentLength = 0;
+                for (int i = 1; i < lines.length; i++) {
+                    String lower = lines[i].toLowerCase(Locale.US);
+                    if (lower.startsWith("content-length:")) {
+                        contentLength = Integer.parseInt(lines[i].substring("content-length:".length()).trim());
+                    }
+                }
+                String body = "";
+                if (contentLength > 0) {
+                    byte[] buf = new byte[contentLength];
+                    int off = 0;
+                    while (off < contentLength) {
+                        int n = rawIn.read(buf, off, contentLength - off);
+                        if (n < 0) {
+                            break;
+                        }
+                        off += n;
+                    }
+                    body = new String(buf, 0, off, StandardCharsets.UTF_8);
+                }
+                RouteHandler handler = routes.get(path);
+                if (handler != null) {
+                    handler.handle(new HttpRequest(path, body), s.getOutputStream());
+                } else {
+                    sendJson(s.getOutputStream(), 404, "{\"error\":\"not found\"}");
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        private static String readHeaders(InputStream in) throws IOException {
+            StringBuilder sb = new StringBuilder();
+            int prev3 = -1, prev2 = -1, prev1 = -1;
+            int b;
+            while ((b = in.read()) != -1) {
+                sb.append((char) b);
+                if (prev3 == '\r' && prev2 == '\n' && prev1 == '\r' && b == '\n') {
+                    break;
+                }
+                prev3 = prev2;
+                prev2 = prev1;
+                prev1 = b;
+            }
+            return sb.toString();
+        }
+
+        @Override
+        public void close() {
+            running = false;
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
         }
     }
 
