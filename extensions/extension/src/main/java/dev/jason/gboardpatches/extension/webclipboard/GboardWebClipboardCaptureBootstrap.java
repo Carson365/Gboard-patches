@@ -25,6 +25,8 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -219,12 +221,22 @@ public final class GboardWebClipboardCaptureBootstrap {
             if (uriString != null && uriString.contains(SELF_INCOMING_URI_SEGMENT)) {
                 return;
             }
+            Integer entityTypeVal = values.getAsInteger("entity_type");
+            if (entityTypeVal != null && entityTypeVal != 0) {
+                // Gboard entity chips (link/phone/etc.) — not independent clipboard history.
+                return;
+            }
             Integer sensitiveVal = values.getAsInteger("sensitive");
             boolean isSensitive = sensitiveVal != null && sensitiveVal != 0;
             String text = values.getAsString("text");
             if (text != null && !text.isEmpty()) {
                 if (!isSensitive || U32HubSyncClient.isSensitiveSyncAllowed(appCtx)) {
-                    U32HubSyncClient.pushTextAsync(appCtx, text);
+                    String replaced = U32HubSyncClient.consumePendingDeletedTextForEdit(text);
+                    if (replaced != null) {
+                        U32HubSyncClient.pushEditAsync(appCtx, replaced, text);
+                    } else {
+                        U32HubSyncClient.pushTextAsync(appCtx, text);
+                    }
                     U32HubSyncClient.pullSinceIfNeededAsync(appCtx, false);
                 }
                 return;
@@ -279,15 +291,58 @@ public final class GboardWebClipboardCaptureBootstrap {
             }
             String oldText = queryExistingTextForUpdate(
                     provider, appCtx, uri, selection, selectionArgs);
-            if (oldText != null && oldText.equals(newText)) {
+            if (oldText == null || oldText.isEmpty()) {
+                return;
+            }
+            if (oldText.equals(newText)) {
                 return;
             }
             U32HubSyncClient.pushEditAsync(appCtx, oldText, newText);
-            if (oldText != null && !oldText.isEmpty()) {
-                syncPrimaryClipboardIfMatchingOldText(appCtx, oldText, newText);
-            }
+            syncPrimaryClipboardIfMatchingOldText(appCtx, oldText, newText);
         } catch (Throwable throwable) {
             logWarn("Failed to capture clipboard provider update", throwable);
+        }
+    }
+
+    public static void beforeClipboardProviderDelete(
+            Object providerObj,
+            Uri uri,
+            String selection,
+            String[] selectionArgs) {
+        try {
+            if (!(providerObj instanceof ContentProvider provider) || uri == null) {
+                return;
+            }
+            Context context = provider.getContext();
+            if (context == null) {
+                return;
+            }
+            Context appCtx = context.getApplicationContext() != null
+                    ? context.getApplicationContext()
+                    : context;
+            if (!U32HubSyncClient.isConfigured(appCtx)) {
+                return;
+            }
+            List<String> texts = queryExistingTextsForDelete(
+                    provider, appCtx, uri, selection, selectionArgs);
+            if (texts.size() == 1) {
+                String only = texts.get(0);
+                if (only != null && !only.isEmpty()
+                        && !U32HubSyncClient.shouldSuppressLocalDelete(only)) {
+                    // May be a replace-edit; delay hub delete briefly for a related insert.
+                    U32HubSyncClient.scheduleDeleteIfNotEditedAsync(appCtx, only);
+                }
+                return;
+            }
+            for (String text : texts) {
+                if (text == null || text.isEmpty()
+                        || U32HubSyncClient.shouldSuppressLocalDelete(text)) {
+                    continue;
+                }
+                U32HubSyncClient.pushDeleteAsync(appCtx, text);
+            }
+        } catch (Throwable throwable) {
+            logWarn("Failed to capture clipboard provider delete", throwable);
         }
     }
 
@@ -297,6 +352,26 @@ public final class GboardWebClipboardCaptureBootstrap {
             Uri uri,
             String selection,
             String[] selectionArgs) {
+        List<String> texts = queryExistingTexts(provider, appCtx, uri, selection, selectionArgs);
+        return texts.isEmpty() ? null : texts.get(0);
+    }
+
+    private static List<String> queryExistingTextsForDelete(
+            ContentProvider provider,
+            Context appCtx,
+            Uri uri,
+            String selection,
+            String[] selectionArgs) {
+        return queryExistingTexts(provider, appCtx, uri, selection, selectionArgs);
+    }
+
+    private static List<String> queryExistingTexts(
+            ContentProvider provider,
+            Context appCtx,
+            Uri uri,
+            String selection,
+            String[] selectionArgs) {
+        List<String> texts = new ArrayList<>();
         try {
             Uri collectionUri = new Uri.Builder()
                     .scheme("content")
@@ -309,24 +384,68 @@ public final class GboardWebClipboardCaptureBootstrap {
             } catch (Throwable ignored) {
                 rowId = -1L;
             }
-            String whereClause;
+
+            // Prefer the row URI when present; never concatenate selection onto "_id = N".
             if (rowId >= 0L) {
-                whereClause = "_id = " + rowId
-                        + (selection != null && !selection.isEmpty() ? selection : "");
-            } else {
-                whereClause = selection;
+                String fromRow = readTextFromCursor(
+                        provider.query(uri, new String[]{"text"}, null, null, null));
+                if (fromRow != null) {
+                    texts.add(fromRow);
+                    return texts;
+                }
+                String fromCollection = readTextFromCursor(
+                        provider.query(
+                                collectionUri,
+                                new String[]{"text"},
+                                "_id = ?",
+                                new String[]{Long.toString(rowId)},
+                                null));
+                if (fromCollection != null) {
+                    texts.add(fromCollection);
+                }
+                return texts;
             }
+
             try (Cursor cursor = provider.query(
-                    collectionUri, new String[]{"text"}, whereClause, selectionArgs, null)) {
-                if (cursor != null && cursor.moveToFirst()) {
+                    uri.getPath() != null && uri.getPath().contains("clips")
+                            ? uri
+                            : collectionUri,
+                    new String[]{"text"},
+                    selection,
+                    selectionArgs,
+                    null)) {
+                if (cursor != null) {
                     int idx = cursor.getColumnIndex("text");
                     if (idx >= 0) {
-                        return cursor.getString(idx);
+                        while (cursor.moveToNext()) {
+                            String value = cursor.getString(idx);
+                            if (value != null && !value.isEmpty()) {
+                                texts.add(value);
+                            }
+                        }
                     }
                 }
             }
         } catch (Throwable ignored) {
-            // Fall back to pushing edited text even if old text cannot be read.
+            // Best effort.
+        }
+        return texts;
+    }
+
+    private static String readTextFromCursor(Cursor cursor) {
+        if (cursor == null) {
+            return null;
+        }
+        try (Cursor owned = cursor) {
+            if (owned.moveToFirst()) {
+                int idx = owned.getColumnIndex("text");
+                if (idx >= 0) {
+                    String value = owned.getString(idx);
+                    return value != null && !value.isEmpty() ? value : null;
+                }
+            }
+        } catch (Throwable ignored) {
+            // Best effort.
         }
         return null;
     }
@@ -343,7 +462,8 @@ public final class GboardWebClipboardCaptureBootstrap {
                 CharSequence cur = currentClipboardText(appCtx, clipData);
                 if (cur != null && oldText.equals(cur.toString())) {
                     U32HubSyncClient.markPrimaryClipUpdate(newText);
-                    cm.setPrimaryClip(ClipData.newPlainText("gboard-edit", newText));
+                    cm.setPrimaryClip(ClipData.newPlainText(
+                            ClipboardSyncIngressContract.WEB_CLIPBOARD_LABEL, newText));
                 }
             } catch (Throwable ignored) {
                 // Best effort.
