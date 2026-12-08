@@ -5,8 +5,6 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -40,16 +38,13 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
-    public void beforeUpdateSkipsNoOpTextAndHandlesUnconfiguredHubCleanly() {
+    public void beforeUpdateIsWakeOnlyAndDoesNotQueryProvider() {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         WebClipboardPreferences.setHubEnabled(prefs, true);
         WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
         WebClipboardPreferences.setHubToken(prefs, "tok");
         WebClipboardPreferences.setHubDevice(prefs, "phone");
-
-        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
-        cm.setPrimaryClip(ClipData.newPlainText("label", "before edit"));
 
         AtomicInteger queryCalls = new AtomicInteger();
         ContentProvider provider = new ContentProvider() {
@@ -68,52 +63,12 @@ public final class GboardWebClipboardEditSyncTest {
         provider.attachInfo(app, null);
 
         Uri rowUri = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips/42");
-        ContentValues unchanged = new ContentValues();
-        unchanged.put("text", "before edit");
-        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderUpdate(
-                provider, rowUri, unchanged, null, null);
-        assertEquals(1, queryCalls.get());
-        assertEquals("before edit", cm.getPrimaryClip().getItemAt(0).getText().toString());
-    }
-
-    @Test
-    public void beforeUpdateQueriesRowUriWithoutBrokenSelectionConcatenation() {
-        Context app = RuntimeEnvironment.getApplication();
-        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
-        WebClipboardPreferences.setHubEnabled(prefs, true);
-        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
-        WebClipboardPreferences.setHubToken(prefs, "tok");
-        WebClipboardPreferences.setHubDevice(prefs, "phone");
-
-        AtomicInteger rowQueries = new AtomicInteger();
-        ContentProvider provider = new ContentProvider() {
-            @Override public boolean onCreate() { return true; }
-            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
-                if (u != null && u.getLastPathSegment() != null
-                        && u.getLastPathSegment().equals("42")) {
-                    rowQueries.incrementAndGet();
-                    assertNull(s);
-                    MatrixCursor c = new MatrixCursor(new String[]{"text"});
-                    c.addRow(new Object[]{"old value"});
-                    return c;
-                }
-                MatrixCursor empty = new MatrixCursor(new String[]{"text"});
-                return empty;
-            }
-            @Override public String getType(Uri u) { return null; }
-            @Override public Uri insert(Uri u, ContentValues v) { return null; }
-            @Override public int delete(Uri u, String s, String[] a) { return 0; }
-            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 1; }
-        };
-        provider.attachInfo(app, null);
-
-        Uri rowUri = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips/42");
         ContentValues edited = new ContentValues();
-        edited.put("text", "new value");
-        // Even with a non-null selection, row-URI query must not concatenate into broken SQL.
+        edited.put("text", "after edit");
         GboardWebClipboardCaptureBootstrap.beforeClipboardProviderUpdate(
-                provider, rowUri, edited, "_id=?", new String[]{"42"});
-        assertEquals(1, rowQueries.get());
+                provider, rowUri, edited, null, null);
+        // Wake-only architecture: must not touch provider.query on the update call stack.
+        assertEquals(0, queryCalls.get());
     }
 
     @Test
@@ -156,7 +111,7 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
-    public void beforeDeleteReadsExistingTextForConfiguredHub() {
+    public void beforeDeleteIsWakeOnlyAndDoesNotQueryProvider() {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         WebClipboardPreferences.setHubEnabled(prefs, true);
@@ -183,14 +138,11 @@ public final class GboardWebClipboardEditSyncTest {
         Uri rowUri = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips/7");
         GboardWebClipboardCaptureBootstrap.beforeClipboardProviderDelete(
                 provider, rowUri, null, null);
-        assertEquals(1, queryCalls.get());
-        // Pending delete remembered for delete→insert edit bridging.
-        assertEquals("delete me",
-                U32HubSyncClient.consumePendingDeletedTextForEdit("delete me now"));
+        assertEquals(0, queryCalls.get());
     }
 
     @Test
-    public void beforeDeleteReadsCollectionSelectionViaProviderQuery() {
+    public void beforeClipsDeletedIsWakeOnly() {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         WebClipboardPreferences.setHubEnabled(prefs, true);
@@ -198,101 +150,10 @@ public final class GboardWebClipboardEditSyncTest {
         WebClipboardPreferences.setHubToken(prefs, "tok");
         WebClipboardPreferences.setHubDevice(prefs, "phone");
 
-        AtomicInteger queryCalls = new AtomicInteger();
-        ContentProvider provider = new ContentProvider() {
-            @Override public boolean onCreate() { return true; }
-            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
-                queryCalls.incrementAndGet();
-                // Official Gboard delete uses collection URI + "_id = ?".
-                assertEquals("_id = ?", s);
-                assertEquals("9", a[0]);
-                MatrixCursor c = new MatrixCursor(new String[]{"text"});
-                c.addRow(new Object[]{"collection delete me"});
-                return c;
-            }
-            @Override public String getType(Uri u) { return null; }
-            @Override public Uri insert(Uri u, ContentValues v) { return null; }
-            @Override public int delete(Uri u, String s, String[] a) { return 1; }
-            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
-        };
-        provider.attachInfo(app, null);
-
-        Uri collection = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips");
-        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderDelete(
-                provider, collection, "_id = ?", new String[]{"9"});
-        assertEquals(1, queryCalls.get());
-        assertEquals("collection delete me",
-                U32HubSyncClient.consumePendingDeletedTextForEdit("collection delete me now"));
-    }
-
-    @Test
-    public void beforeClipsDeletedResolvesTextViaContentResolverThenBridgesEdit() {
-        Context app = RuntimeEnvironment.getApplication();
-        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
-        WebClipboardPreferences.setHubEnabled(prefs, true);
-        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
-        WebClipboardPreferences.setHubToken(prefs, "tok");
-        WebClipboardPreferences.setHubDevice(prefs, "phone");
-
-        // Seed cache as if the clip was previously inserted/synced.
-        ContentProvider seeder = new ContentProvider() {
-            @Override public boolean onCreate() { return true; }
-            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
-                return new MatrixCursor(new String[]{"text"});
-            }
-            @Override public String getType(Uri u) { return null; }
-            @Override public Uri insert(Uri u, ContentValues v) { return null; }
-            @Override public int delete(Uri u, String s, String[] a) { return 0; }
-            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
-        };
-        seeder.attachInfo(app, null);
-        ContentValues inserted = new ContentValues();
-        inserted.put("_id", 55L);
-        inserted.put("text", "fqr delete target");
-        inserted.put("entity_type", 0);
-        inserted.put("sensitive", 0);
-        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(seeder, inserted);
-
+        // Must not throw and must not require clip text on the call stack.
         GboardWebClipboardCaptureBootstrap.beforeClipboardClipsDeleted(
                 app, java.util.Collections.singletonList(55L));
-        assertEquals("fqr delete target",
-                U32HubSyncClient.consumePendingDeletedTextForEdit("fqr delete target edited"));
-    }
-
-    @Test
-    public void beforeDeleteUsesInsertCachedTextWhenProviderQueryMisses() {
-        Context app = RuntimeEnvironment.getApplication();
-        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
-        WebClipboardPreferences.setHubEnabled(prefs, true);
-        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
-        WebClipboardPreferences.setHubToken(prefs, "tok");
-        WebClipboardPreferences.setHubDevice(prefs, "phone");
-
-        ContentProvider provider = new ContentProvider() {
-            @Override public boolean onCreate() { return true; }
-            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
-                // Simulate provider query miss during delete (common when UI deletes by id).
-                return new MatrixCursor(new String[]{"text"});
-            }
-            @Override public String getType(Uri u) { return null; }
-            @Override public Uri insert(Uri u, ContentValues v) { return null; }
-            @Override public int delete(Uri u, String s, String[] a) { return 1; }
-            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
-        };
-        provider.attachInfo(app, null);
-
-        ContentValues inserted = new ContentValues();
-        inserted.put("_id", 77L);
-        inserted.put("text", "cached delete target");
-        inserted.put("entity_type", 0);
-        inserted.put("sensitive", 0);
-        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(provider, inserted);
-
-        Uri collection = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips");
-        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderDelete(
-                provider, collection, "_id = ?", new String[]{"77"});
-        assertEquals("cached delete target",
-                U32HubSyncClient.consumePendingDeletedTextForEdit("cached delete target x"));
+        assertTrue(true);
     }
 
     @Test
