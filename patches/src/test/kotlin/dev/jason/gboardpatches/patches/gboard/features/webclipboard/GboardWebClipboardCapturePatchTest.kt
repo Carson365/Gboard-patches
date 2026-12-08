@@ -3,8 +3,8 @@ package dev.jason.gboardpatches.patches.gboard.features.webclipboard
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
-import com.android.tools.smali.dexlib2.builder.MutableMethodImplementation
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
+import com.android.tools.smali.dexlib2.immutable.ImmutableMethodImplementation
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethodParameter
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction10x
 import com.android.tools.smali.dexlib2.immutable.instruction.ImmutableInstruction11n
@@ -22,10 +22,15 @@ import org.junit.Test
 class GboardWebClipboardCapturePatchTest {
     @Test
     fun `fqr h delete utils patch uses range invoke for high registers and adds before plus after hooks`() {
-        val impl = MutableMethodImplementation(20).apply {
-            addInstruction(ImmutableInstruction11n(Opcode.CONST_4, 0, 0))
-            addInstruction(ImmutableInstruction10x(Opcode.RETURN_VOID))
-        }
+        val impl = ImmutableMethodImplementation(
+            20,
+            listOf(
+                ImmutableInstruction11n(Opcode.CONST_4, 0, 0),
+                ImmutableInstruction10x(Opcode.RETURN_VOID),
+            ),
+            emptyList(),
+            emptyList(),
+        )
         val method = ImmutableMethod(
             "Lfqr;",
             "h",
@@ -62,12 +67,17 @@ class GboardWebClipboardCapturePatchTest {
 
     @Test
     fun `clipboard provider update adds before entry and after before every int return`() {
-        val impl = MutableMethodImplementation(10).apply {
-            addInstruction(ImmutableInstruction11n(Opcode.CONST_4, 0, 0))
-            addInstruction(ImmutableInstruction11x(Opcode.RETURN, 0))
-            addInstruction(ImmutableInstruction11n(Opcode.CONST_4, 1, 1))
-            addInstruction(ImmutableInstruction11x(Opcode.RETURN, 1))
-        }
+        val impl = ImmutableMethodImplementation(
+            10,
+            listOf(
+                ImmutableInstruction11n(Opcode.CONST_4, 0, 0),
+                ImmutableInstruction11x(Opcode.RETURN, 0),
+                ImmutableInstruction11n(Opcode.CONST_4, 1, 1),
+                ImmutableInstruction11x(Opcode.RETURN, 1),
+            ),
+            emptyList(),
+            emptyList(),
+        )
         val method = ImmutableMethod(
             "Lcom/google/android/apps/inputmethod/libs/clipboard/ClipboardContentProvider;",
             "update",
@@ -105,10 +115,15 @@ class GboardWebClipboardCapturePatchTest {
 
     @Test
     fun `clipboard provider delete adds before entry and after before every int return`() {
-        val impl = MutableMethodImplementation(8).apply {
-            addInstruction(ImmutableInstruction11n(Opcode.CONST_4, 0, 1))
-            addInstruction(ImmutableInstruction11x(Opcode.RETURN, 0))
-        }
+        val impl = ImmutableMethodImplementation(
+            8,
+            listOf(
+                ImmutableInstruction11n(Opcode.CONST_4, 0, 1),
+                ImmutableInstruction11x(Opcode.RETURN, 0),
+            ),
+            emptyList(),
+            emptyList(),
+        )
         val method = ImmutableMethod(
             "Lcom/google/android/apps/inputmethod/libs/clipboard/ClipboardContentProvider;",
             "delete",
