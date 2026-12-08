@@ -16,12 +16,17 @@ import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesExtensionCarrierPatch
 import dev.jason.gboardpatches.patches.gboard.shared.VerifiedTransformationPlan
 import dev.jason.gboardpatches.patches.gboard.shared.VerifiedTransformationState
+import dev.jason.gboardpatches.patches.gboard.shared.applyEntryLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.applyVerified
+import dev.jason.gboardpatches.patches.gboard.shared.applyVoidExitLifecycleDelegate
+import dev.jason.gboardpatches.patches.gboard.shared.findMutableMethodOrThrow
+import dev.jason.gboardpatches.patches.gboard.shared.generated.GboardVersionBindings
 import dev.jason.gboardpatches.patches.gboard.shared.isInvoke
 import dev.jason.gboardpatches.patches.gboard.shared.isMethodReference
 import dev.jason.gboardpatches.patches.gboard.shared.isMethodReferenceInClass
 import dev.jason.gboardpatches.patches.gboard.shared.isOpcode
 import dev.jason.gboardpatches.patches.gboard.shared.mutableClass
+import dev.jason.gboardpatches.patches.gboard.shared.returnInstructionIndices
 import dev.jason.gboardpatches.patches.gboard.shared.runtimeabi.RuntimeAbiCatalog
 import dev.jason.gboardpatches.patches.gboard.shared.runtimeabi.RuntimeCallEmitter
 import dev.jason.gboardpatches.patches.gboard.shared.runtimeabi.RuntimeCallId
@@ -90,6 +95,10 @@ private val PROVIDER_UPDATE_RUNTIME_CALL =
     RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_PROVIDER_UPDATE
 private val PROVIDER_UPDATE_RUNTIME_ABI = RuntimeAbiCatalog.abi(PROVIDER_UPDATE_RUNTIME_CALL)
 private val PROVIDER_UPDATE_RUNTIME_DESCRIPTOR = PROVIDER_UPDATE_RUNTIME_ABI.reference
+private val PROVIDER_UPDATE_AFTER_RUNTIME_CALL =
+    RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_PROVIDER_UPDATE
+private val PROVIDER_UPDATE_AFTER_RUNTIME_DESCRIPTOR =
+    RuntimeAbiCatalog.abi(PROVIDER_UPDATE_AFTER_RUNTIME_CALL).reference
 
 private const val PROVIDER_DELETE_METHOD_NAME = "delete"
 private val PROVIDER_DELETE_PARAMETER_TYPES = listOf(
@@ -104,6 +113,10 @@ private val PROVIDER_DELETE_RUNTIME_CALL =
     RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_PROVIDER_DELETE
 private val PROVIDER_DELETE_RUNTIME_ABI = RuntimeAbiCatalog.abi(PROVIDER_DELETE_RUNTIME_CALL)
 private val PROVIDER_DELETE_RUNTIME_DESCRIPTOR = PROVIDER_DELETE_RUNTIME_ABI.reference
+private val PROVIDER_DELETE_AFTER_RUNTIME_CALL =
+    RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_PROVIDER_DELETE
+private val PROVIDER_DELETE_AFTER_RUNTIME_DESCRIPTOR =
+    RuntimeAbiCatalog.abi(PROVIDER_DELETE_AFTER_RUNTIME_CALL).reference
 
 /** Official Gboard UI/prune delete choke point: fqr.h(Context, List<Long>). */
 private const val CLIPBOARD_DELETE_UTILS_CLASS = "Lfqr;"
@@ -120,6 +133,10 @@ private val CLIPBOARD_DELETE_UTILS_RUNTIME_CALL =
 private val CLIPBOARD_DELETE_UTILS_RUNTIME_ABI =
     RuntimeAbiCatalog.abi(CLIPBOARD_DELETE_UTILS_RUNTIME_CALL)
 private val CLIPBOARD_DELETE_UTILS_RUNTIME_DESCRIPTOR = CLIPBOARD_DELETE_UTILS_RUNTIME_ABI.reference
+private val CLIPBOARD_DELETE_UTILS_AFTER_RUNTIME_CALL =
+    RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_CLIPS_DELETED
+private val CLIPBOARD_DELETE_UTILS_AFTER_RUNTIME_DESCRIPTOR =
+    RuntimeAbiCatalog.abi(CLIPBOARD_DELETE_UTILS_AFTER_RUNTIME_CALL).reference
 
 internal val gboardWebClipboardCapturePatch = bytecodePatch(
     description = "在 phr.onCreate() 與 ClipboardContentProvider.insert() 掛上 Web Clipboard capture bootstrap。"
@@ -130,6 +147,17 @@ internal val gboardWebClipboardCapturePatch = bytecodePatch(
         val owner = mutableClass(LATIN_IME_SERVICE_CLASS)
         val target = selectWebClipboardCaptureOnCreate(owner, owner.methods.toList())
         target.applyWebClipboardCaptureBootstrap()
+
+        findMutableMethodOrThrow(GboardVersionBindings.frostedShown)
+            .applyEntryLifecycleDelegate(
+                RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_ON_WINDOW_SHOWN,
+                "p0 .. p0",
+            )
+        findMutableMethodOrThrow(GboardVersionBindings.frostedHidden)
+            .applyVoidExitLifecycleDelegate(
+                RuntimeCallId.WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_ON_WINDOW_HIDDEN,
+                "p0",
+            )
 
         val providerOwner = mutableClass(CLIPBOARD_PROVIDER_CLASS)
         val providerInsert = selectClipboardProviderInsert(
@@ -493,7 +521,9 @@ private val PROVIDER_UPDATE_DELEGATE =
 private val PROVIDER_DELETE_DELEGATE =
     RuntimeCallEmitter.invoke(PROVIDER_DELETE_RUNTIME_CALL, "p0 .. p3")
 private val CLIPBOARD_DELETE_UTILS_DELEGATE =
-    RuntimeCallEmitter.invoke(CLIPBOARD_DELETE_UTILS_RUNTIME_CALL, "p0, p1")
+    RuntimeCallEmitter.invoke(CLIPBOARD_DELETE_UTILS_RUNTIME_CALL, "p0 .. p1")
+private val CLIPBOARD_DELETE_UTILS_AFTER_DELEGATE =
+    RuntimeCallEmitter.invoke(CLIPBOARD_DELETE_UTILS_AFTER_RUNTIME_CALL, "")
 
 internal fun selectClipboardProviderInsert(
     owner: MutableClass,
@@ -583,6 +613,18 @@ internal fun MutableMethod.applyClipboardProviderUpdateCapture(): MutableMethod 
             targetName = PROVIDER_UPDATE_DESCRIPTOR,
             classify = MutableMethod::classifyClipboardProviderUpdate,
             mutate = { method ->
+                val instructions = method.implementation?.instructions
+                    ?: error("No instructions in $PROVIDER_UPDATE_DESCRIPTOR")
+                val returns = method.returnInstructionIndices()
+                    .filter { instructions[it].isOpcode("RETURN") }
+                check(returns.isNotEmpty()) { "No int RETURN in $PROVIDER_UPDATE_DESCRIPTOR" }
+                returns.asReversed().forEach { returnIndex ->
+                    val register = (instructions[returnIndex] as OneRegisterInstruction).registerA
+                    method.addInstructions(
+                        returnIndex,
+                        RuntimeCallEmitter.invoke(PROVIDER_UPDATE_AFTER_RUNTIME_CALL, "v$register"),
+                    )
+                }
                 method.addInstructions(0, PROVIDER_UPDATE_DELEGATE)
                 method
             },
@@ -606,6 +648,18 @@ internal fun MutableMethod.applyClipboardProviderDeleteCapture(): MutableMethod 
             targetName = PROVIDER_DELETE_DESCRIPTOR,
             classify = MutableMethod::classifyClipboardProviderDelete,
             mutate = { method ->
+                val instructions = method.implementation?.instructions
+                    ?: error("No instructions in $PROVIDER_DELETE_DESCRIPTOR")
+                val returns = method.returnInstructionIndices()
+                    .filter { instructions[it].isOpcode("RETURN") }
+                check(returns.isNotEmpty()) { "No int RETURN in $PROVIDER_DELETE_DESCRIPTOR" }
+                returns.asReversed().forEach { returnIndex ->
+                    val register = (instructions[returnIndex] as OneRegisterInstruction).registerA
+                    method.addInstructions(
+                        returnIndex,
+                        RuntimeCallEmitter.invoke(PROVIDER_DELETE_AFTER_RUNTIME_CALL, "v$register"),
+                    )
+                }
                 method.addInstructions(0, PROVIDER_DELETE_DELEGATE)
                 method
             },
@@ -651,6 +705,16 @@ internal fun MutableMethod.applyClipboardDeleteUtilsCapture(): MutableMethod {
             targetName = CLIPBOARD_DELETE_UTILS_DESCRIPTOR,
             classify = MutableMethod::classifyClipboardDeleteUtils,
             mutate = { method ->
+                val instructions = method.implementation?.instructions
+                    ?: error("No instructions in $CLIPBOARD_DELETE_UTILS_DESCRIPTOR")
+                val returns = method.returnInstructionIndices()
+                    .filter { instructions[it].isOpcode("RETURN_VOID") }
+                check(returns.isNotEmpty()) {
+                    "No RETURN_VOID in $CLIPBOARD_DELETE_UTILS_DESCRIPTOR"
+                }
+                returns.asReversed().forEach { returnIndex ->
+                    method.addInstructions(returnIndex, CLIPBOARD_DELETE_UTILS_AFTER_DELEGATE)
+                }
                 method.addInstructions(0, CLIPBOARD_DELETE_UTILS_DELEGATE)
                 method
             },
@@ -664,16 +728,21 @@ private fun MutableMethod.classifyClipboardDeleteUtils(): VerifiedTransformation
     val runtimeReferences = instructions.filter { instruction ->
         instruction.isMethodReferenceInClass(CAPTURE_BOOTSTRAP_RUNTIME_CLASS)
     }
+    val returns = returnInstructionIndices().filter { instructions[it].isOpcode("RETURN_VOID") }
     return when {
         runtimeReferences.isEmpty() -> {
-            check(impl.registerCount >= 2 && instructions.isNotEmpty()) {
+            check(impl.registerCount >= 2 && instructions.isNotEmpty() && returns.isNotEmpty()) {
                 "Unexpected instruction shape in $CLIPBOARD_DELETE_UTILS_DESCRIPTOR"
             }
             VerifiedTransformationState.STOCK
         }
-        runtimeReferences.size == 1 &&
+        runtimeReferences.size == 1 + returns.size &&
             instructions.firstOrNull()
-                ?.isMethodReference(CLIPBOARD_DELETE_UTILS_RUNTIME_DESCRIPTOR) == true ->
+                ?.isMethodReference(CLIPBOARD_DELETE_UTILS_RUNTIME_DESCRIPTOR) == true &&
+            returns.all { returnIndex ->
+                instructions.getOrNull(returnIndex - 1)
+                    ?.isMethodReference(CLIPBOARD_DELETE_UTILS_AFTER_RUNTIME_DESCRIPTOR) == true
+            } ->
             VerifiedTransformationState.PATCHED
         else -> VerifiedTransformationState.MALFORMED
     }
@@ -685,15 +754,20 @@ private fun MutableMethod.classifyClipboardProviderUpdate(): VerifiedTransformat
     val runtimeReferences = instructions.filter { instruction ->
         instruction.isMethodReferenceInClass(CAPTURE_BOOTSTRAP_RUNTIME_CLASS)
     }
+    val returns = returnInstructionIndices().filter { instructions[it].isOpcode("RETURN") }
     return when {
         runtimeReferences.isEmpty() -> {
-            check(impl.registerCount >= 5 && instructions.isNotEmpty()) {
+            check(impl.registerCount >= 5 && instructions.isNotEmpty() && returns.isNotEmpty()) {
                 "Unexpected instruction shape in $PROVIDER_UPDATE_DESCRIPTOR"
             }
             VerifiedTransformationState.STOCK
         }
-        runtimeReferences.size == 1 &&
-            instructions.firstOrNull()?.isMethodReference(PROVIDER_UPDATE_RUNTIME_DESCRIPTOR) == true ->
+        runtimeReferences.size == 1 + returns.size &&
+            instructions.firstOrNull()?.isMethodReference(PROVIDER_UPDATE_RUNTIME_DESCRIPTOR) == true &&
+            returns.all { returnIndex ->
+                instructions.getOrNull(returnIndex - 1)
+                    ?.isMethodReference(PROVIDER_UPDATE_AFTER_RUNTIME_DESCRIPTOR) == true
+            } ->
             VerifiedTransformationState.PATCHED
         else -> VerifiedTransformationState.MALFORMED
     }
@@ -705,15 +779,20 @@ private fun MutableMethod.classifyClipboardProviderDelete(): VerifiedTransformat
     val runtimeReferences = instructions.filter { instruction ->
         instruction.isMethodReferenceInClass(CAPTURE_BOOTSTRAP_RUNTIME_CLASS)
     }
+    val returns = returnInstructionIndices().filter { instructions[it].isOpcode("RETURN") }
     return when {
         runtimeReferences.isEmpty() -> {
-            check(impl.registerCount >= 4 && instructions.isNotEmpty()) {
+            check(impl.registerCount >= 4 && instructions.isNotEmpty() && returns.isNotEmpty()) {
                 "Unexpected instruction shape in $PROVIDER_DELETE_DESCRIPTOR"
             }
             VerifiedTransformationState.STOCK
         }
-        runtimeReferences.size == 1 &&
-            instructions.firstOrNull()?.isMethodReference(PROVIDER_DELETE_RUNTIME_DESCRIPTOR) == true ->
+        runtimeReferences.size == 1 + returns.size &&
+            instructions.firstOrNull()?.isMethodReference(PROVIDER_DELETE_RUNTIME_DESCRIPTOR) == true &&
+            returns.all { returnIndex ->
+                instructions.getOrNull(returnIndex - 1)
+                    ?.isMethodReference(PROVIDER_DELETE_AFTER_RUNTIME_DESCRIPTOR) == true
+            } ->
             VerifiedTransformationState.PATCHED
         else -> VerifiedTransformationState.MALFORMED
     }
