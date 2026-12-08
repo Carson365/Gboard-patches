@@ -14,6 +14,7 @@ import android.content.SharedPreferences;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -25,6 +26,11 @@ import org.robolectric.annotation.ConscryptMode;
 @Config(sdk = 33, manifest = Config.NONE)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 public final class GboardWebClipboardEditSyncTest {
+    @Before
+    public void clearClipTextCache() {
+        GboardWebClipboardCaptureBootstrap.clearClipTextCacheForTests();
+    }
+
     @Test
     public void selfUpdateAndPrimaryClipGuardsPreventLoops() {
         U32HubSyncClient.markPrimaryClipUpdate("edited text");
@@ -128,6 +134,22 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
+    public void expiredEditWindowDoesNotClearPendingDelete() throws Exception {
+        U32HubSyncClient.rememberLocalDelete("keep for hub delete");
+        // Force the edit-bridge window closed without clearing the pending delete.
+        java.lang.reflect.Field until =
+                U32HubSyncClient.class.getDeclaredField("pendingDeletedUntilMs");
+        until.setAccessible(true);
+        until.setLong(null, android.os.SystemClock.elapsedRealtime() - 1L);
+        assertNull(U32HubSyncClient.consumePendingDeletedTextForEdit("keep for hub delete now"));
+        // Restore window so the pending delete can still be consumed as an edit (simulates
+        // the delayed hub-delete task still seeing the same generation/text).
+        until.setLong(null, android.os.SystemClock.elapsedRealtime() + 5_000L);
+        assertEquals("keep for hub delete",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("keep for hub delete now"));
+    }
+
+    @Test
     public void looksLikeTextEditRequiresOverlap() {
         assertTrue(U32HubSyncClient.looksLikeTextEdit("call 555-1212", "call 555-9999"));
         assertFalse(U32HubSyncClient.looksLikeTextEdit("alpha", "omega"));
@@ -201,6 +223,42 @@ public final class GboardWebClipboardEditSyncTest {
         assertEquals(1, queryCalls.get());
         assertEquals("collection delete me",
                 U32HubSyncClient.consumePendingDeletedTextForEdit("collection delete me now"));
+    }
+
+    @Test
+    public void beforeDeleteUsesInsertCachedTextWhenProviderQueryMisses() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
+
+        ContentProvider provider = new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                // Simulate provider query miss during delete (common when UI deletes by id).
+                return new MatrixCursor(new String[]{"text"});
+            }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 1; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+        };
+        provider.attachInfo(app, null);
+
+        ContentValues inserted = new ContentValues();
+        inserted.put("_id", 77L);
+        inserted.put("text", "cached delete target");
+        inserted.put("entity_type", 0);
+        inserted.put("sensitive", 0);
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(provider, inserted);
+
+        Uri collection = Uri.parse("content://" + app.getPackageName() + ".clipboard_content/clips");
+        GboardWebClipboardCaptureBootstrap.beforeClipboardProviderDelete(
+                provider, collection, "_id = ?", new String[]{"77"});
+        assertEquals("cached delete target",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("cached delete target x"));
     }
 
     @Test
