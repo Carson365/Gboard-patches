@@ -226,6 +226,40 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
+    public void beforeClipsDeletedResolvesTextViaContentResolverThenBridgesEdit() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setHubEnabled(prefs, true);
+        WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
+        WebClipboardPreferences.setHubToken(prefs, "tok");
+        WebClipboardPreferences.setHubDevice(prefs, "phone");
+
+        // Seed cache as if the clip was previously inserted/synced.
+        ContentProvider seeder = new ContentProvider() {
+            @Override public boolean onCreate() { return true; }
+            @Override public android.database.Cursor query(Uri u, String[] p, String s, String[] a, String o) {
+                return new MatrixCursor(new String[]{"text"});
+            }
+            @Override public String getType(Uri u) { return null; }
+            @Override public Uri insert(Uri u, ContentValues v) { return null; }
+            @Override public int delete(Uri u, String s, String[] a) { return 0; }
+            @Override public int update(Uri u, ContentValues v, String s, String[] a) { return 0; }
+        };
+        seeder.attachInfo(app, null);
+        ContentValues inserted = new ContentValues();
+        inserted.put("_id", 55L);
+        inserted.put("text", "fqr delete target");
+        inserted.put("entity_type", 0);
+        inserted.put("sensitive", 0);
+        GboardWebClipboardCaptureBootstrap.afterClipboardProviderInsert(seeder, inserted);
+
+        GboardWebClipboardCaptureBootstrap.beforeClipboardClipsDeleted(
+                app, java.util.Collections.singletonList(55L));
+        assertEquals("fqr delete target",
+                U32HubSyncClient.consumePendingDeletedTextForEdit("fqr delete target edited"));
+    }
+
+    @Test
     public void beforeDeleteUsesInsertCachedTextWhenProviderQueryMisses() {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
