@@ -43,16 +43,20 @@ final class GboardClipboardSyncSettingsSection {
         boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
         String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
         String hubToken = WebClipboardPreferences.getHubToken(preferences);
+        String e2eeKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
         if (!hubEnabled) {
             return "Off. Sync clipboard with Windows & u32.top/clip.";
         }
         if (hubToken.isEmpty()) {
             return "Enabled, waiting for Device Sync Token.";
         }
-        if (U32HubSyncClient.isSseRunning()) {
-            return "Live SSE connected to " + hubUrl;
+        if (e2eeKfp.isEmpty()) {
+            return "Enabled, waiting for E2EE Room Key.";
         }
-        return "Syncing with " + hubUrl;
+        if (U32HubSyncClient.isSseRunning()) {
+            return "Live E2EE SSE connected to " + hubUrl;
+        }
+        return "E2EE syncing with " + hubUrl;
     }
 
     GboardPatchesSettingsContract.Screen buildHomeScreen(
@@ -78,10 +82,10 @@ final class GboardClipboardSyncSettingsSection {
         String e2eeKfpSummary;
         if (!hasE2eeKey) {
             e2eeMask = "Not set";
-            e2eeKfpSummary = "Not configured (legacy v1 plaintext)";
+            e2eeKfpSummary = "Not configured — sync paused until E2EE key is set";
         } else if (e2eeKfp.isEmpty()) {
             e2eeMask = "Unreadable";
-            e2eeKfpSummary = "Keystore unwrap failed — outbound sync paused";
+            e2eeKfpSummary = "Keystore unwrap failed — sync paused";
         } else {
             e2eeMask = "Set (" + e2eeKfp.substring(0, 8) + "...)";
             e2eeKfpSummary = keyStoreWrapped ? e2eeKfp + " (AndroidKeyStore)" : e2eeKfp;
@@ -94,13 +98,12 @@ final class GboardClipboardSyncSettingsSection {
             statusText = "Needs Device Sync Token";
         } else if (hasE2eeKey && e2eeKfp.isEmpty()) {
             statusText = "E2EE key error (re-enter key)";
+        } else if (e2eeKfp.isEmpty()) {
+            statusText = "Needs E2EE Room Key";
         } else if (U32HubSyncClient.isSseRunning()) {
-            statusText = (e2eeKfp.isEmpty() ? "Live SSE connected (" : "Live E2EE SSE connected (")
-                    + hubUrl + ")";
+            statusText = "Live E2EE SSE connected (" + hubUrl + ")";
         } else {
-            statusText = e2eeKfp.isEmpty()
-                    ? "Active (syncs on copy & keyboard open)"
-                    : "Active E2EE v2 (syncs on copy & keyboard open)";
+            statusText = "Active E2EE v2 (syncs on copy & keyboard open)";
         }
 
         List<GboardPatchesSettingsContract.Row> syncRows = new ArrayList<>();
@@ -145,7 +148,7 @@ final class GboardClipboardSyncSettingsSection {
         syncRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "Sync Now",
                 "Pull latest item from u32.top/clip immediately.",
-                hubEnabled && !hubToken.isEmpty(),
+                hubEnabled && !hubToken.isEmpty() && !e2eeKfp.isEmpty(),
                 () -> U32HubSyncClient.pullSinceIfNeededAsync(context, true)));
 
         List<GboardPatchesSettingsContract.Row> connectionRows = new ArrayList<>();
@@ -210,8 +213,15 @@ final class GboardClipboardSyncSettingsSection {
                         value -> {
                             WebClipboardPreferences.setHubE2eeKey(preferences, value);
                             U32HubSyncClient.invalidateCryptoCache();
-                            if (hubEnabled && !hubToken.isEmpty()) {
-                                U32HubSyncClient.pullSinceIfNeededAsync(context, true);
+                            if (!WebClipboardPreferences.getHubE2eeKey(preferences).isEmpty()) {
+                                if (hubEnabled && !hubToken.isEmpty()) {
+                                    U32HubSyncClient.pullSinceIfNeededAsync(context, true);
+                                    if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                        U32HubSyncClient.startSseIfEnabled(context);
+                                    }
+                                }
+                            } else {
+                                U32HubSyncClient.stopSse();
                             }
                             GboardPatchesSettingsContract.refresh(host);
                         })));

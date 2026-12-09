@@ -3,7 +3,6 @@ package dev.jason.gboardpatches.extension.webclipboard;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -68,6 +67,7 @@ public final class U32ClipE2eeTest {
 
     @After
     public void tearDown() {
+        WebClipboardPreferences.setForceRealDeviceModeForTests(false);
         U32HubSyncClient.clearForTests();
         if (server != null) {
             server.close();
@@ -455,11 +455,44 @@ public final class U32ClipE2eeTest {
     }
 
     @Test
-    public void dualReadAppliesV1WhenNoE2eeKeyConfiguredAndSkipsV2Cleanly() throws Exception {
-        Context app = RuntimeEnvironment.getApplication();
-        SharedPreferences prefs = configureHub(app, "http://127.0.0.1:9", null);
-        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
+    public void missingE2eeKeyFailsClosedForAllOutboundAndInboundOperations() throws Exception {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server = new BinaryTestHttpServer();
+        server.route("/clip/api/push", (req, out) -> {
+            requests.add("push:" + req.bodyText());
+            sendJson(out, 200, "{\"item\":{\"ts_ms\":1000}}");
+        });
+        server.route("/clip/api/edit", (req, out) -> {
+            requests.add("edit:" + req.bodyText());
+            sendJson(out, 200, "{\"item\":{\"ts_ms\":1001}}");
+        });
+        server.route("/clip/api/delete", (req, out) -> {
+            requests.add("delete:" + req.bodyText());
+            sendJson(out, 200, "{\"ts_ms\":1002}");
+        });
+        server.route("/clip/api/media", (req, out) -> {
+            requests.add("media");
+            sendJson(out, 200, "{\"media_file\":\"x.enc\"}");
+        });
+        server.route("/clip/api/since", (req, out) -> {
+            requests.add("since");
+            sendJson(out, 200, "{\"server_ts_ms\":1003,\"items\":[]}");
+        });
+        server.start();
 
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = configureHub(app, "http://127.0.0.1:" + server.port(), null);
+        assertFalse(U32HubSyncClient.isConfigured(app));
+
+        U32HubSyncClient.pushTextAsync(app, "must-not-send-text");
+        U32HubSyncClient.pushEditAsync(app, "old-text", "new-text");
+        U32HubSyncClient.pushDeleteAsync(app, "deleted-text");
+        U32HubSyncClient.pushImageAsync(app, new byte[]{1, 2, 3, 4}, "image/png", "img.png");
+        assertFalse(U32HubSyncClient.pullSinceBlocking(app, false));
+        Thread.sleep(250);
+        assertTrue("Expected zero HTTP requests without E2EE key", requests.isEmpty());
+
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
         JSONObject v2Item = new JSONObject()
                 .put("v", 2)
                 .put("ts_ms", 100L)
@@ -476,13 +509,135 @@ public final class U32ClipE2eeTest {
                 .put("source", "Windows-PC")
                 .put("text", "legacy v1 clip");
 
-        assertTrue(U32HubSyncClient.applySinceBatch(
+        assertFalse(U32HubSyncClient.applySinceBatch(
                 app, "Pixel-Test", prefs, new JSONArray().put(v2Item).put(v1Item)));
+        assertNull(U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, v1Item, true));
+        assertFalse(U32HubSyncClient.applyInboundClear(
+                app, "Pixel-Test", prefs, new JSONObject().put("v", 1).put("kind", "clear").put("ts_ms", 300L)));
+        U32HubSyncClient.applyInboundDelete(
+                app, "Pixel-Test", prefs, new JSONObject().put("v", 1).put("kind", "delete").put("deleted", true).put("text", "legacy").put("ts_ms", 400L));
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
 
         ClipboardManager cm = app.getSystemService(ClipboardManager.class);
-        assertEquals("legacy v1 clip", cm.getPrimaryClip().getItemAt(0).getText().toString());
-        assertNotEquals(0L, WebClipboardPreferences.getHubLastTsMs(prefs));
+        assertNull(cm.getPrimaryClip());
+        assertEquals(0L, WebClipboardPreferences.getHubLastTsMs(prefs));
+    }
+
+    @Test
+    public void inboundV1AndUnversionedPayloadsAreStrictlyRejectedAndEncV2IsAccepted()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = configureHub(app, "http://127.0.0.1:9", VECTOR_ROOT_KEY);
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
+
+        GboardWebClipboardEditSyncTest.InMemoryClipProvider provider =
+                Robolectric.buildContentProvider(
+                        GboardWebClipboardEditSyncTest.InMemoryClipProvider.class)
+                        .create(app.getPackageName() + ".clipboard_content")
+                        .get();
+        provider.putRow(201L, "keep-me", 0, 100L);
+
+        // Unversioned and v: 1 clips, edits, deletes, and clears must all be rejected.
+        JSONObject v1Clip = new JSONObject()
+                .put("v", 1)
+                .put("ts_ms", 200L)
+                .put("kind", "text")
+                .put("source", "Windows-PC")
+                .put("text", "v1 plaintext clip");
+        JSONObject unversionedClip = new JSONObject()
+                .put("ts_ms", 210L)
+                .put("kind", "text")
+                .put("source", "Windows-PC")
+                .put("text", "unversioned plaintext clip");
+        JSONObject v1Edit = new JSONObject()
+                .put("v", 1)
+                .put("ts_ms", 220L)
+                .put("kind", "text")
+                .put("source", "Windows-PC")
+                .put("replaced_sha256", U32HubSyncClient.sha256Hex("keep-me"))
+                .put("text", "v1 hijacked edit");
+        JSONObject v1Delete = new JSONObject()
+                .put("v", 1)
+                .put("ts_ms", 230L)
+                .put("kind", "delete")
+                .put("deleted", true)
+                .put("source", "Windows-PC")
+                .put("sha256", U32HubSyncClient.sha256Hex("keep-me"))
+                .put("text", "keep-me");
+        JSONObject v1Clear = new JSONObject()
+                .put("v", 1)
+                .put("ts_ms", 240L)
+                .put("kind", "clear")
+                .put("source", "Windows-PC");
+        JSONObject unversionedClear = new JSONObject()
+                .put("ts_ms", 250L)
+                .put("kind", "clear")
+                .put("source", "Windows-PC");
+
+        assertFalse(U32HubSyncClient.applySinceBatch(
+                app,
+                "Pixel-Test",
+                prefs,
+                new JSONArray()
+                        .put(v1Clip)
+                        .put(unversionedClip)
+                        .put(v1Edit)
+                        .put(v1Delete)
+                        .put(v1Clear)
+                        .put(unversionedClear)));
+        assertNull(U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, v1Clip, true));
+        assertNull(U32HubSyncClient.applyInboundClipItem(
+                app, "Pixel-Test", prefs, unversionedClip, true));
+        assertFalse(U32HubSyncClient.applyInboundClear(app, "Pixel-Test", prefs, v1Clear));
+        assertFalse(U32HubSyncClient.applyInboundClear(app, "Pixel-Test", prefs, unversionedClear));
+        U32HubSyncClient.applyInboundDelete(app, "Pixel-Test", prefs, v1Delete);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        assertEquals("keep-me", provider.rows.get(201L));
+        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
+        assertNull(cm.getPrimaryClip());
+
+        // enc_v: 2 must be accepted as version 2.
+        JSONObject encV2Clip = new JSONObject()
+                .put("enc_v", 2)
+                .put("ts_ms", 300L)
+                .put("client_id", "cid-encv2")
+                .put("kfp", crypto.getKfp())
+                .put("kind", "text")
+                .put("sender_tag", crypto.senderTag("Windows-PC"))
+                .put("ct", crypto.encryptClipPayload(
+                        "cid-encv2", "text", "accepted enc_v 2", "", "Windows-PC", "", "", "", "", 0));
+        assertEquals("accepted enc_v 2",
+                U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, encV2Clip, true));
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        assertEquals("accepted enc_v 2", cm.getPrimaryClip().getItemAt(0).getText().toString());
+    }
+
+    @Test
+    public void realDeviceKeyStorePolicyRejectsRawFallbackAndUnwrappedKeys() {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        WebClipboardPreferences.setForceRealDeviceModeForTests(true);
+
+        boolean threw = false;
+        try {
+            WebClipboardPreferences.setHubE2eeKey(prefs, VECTOR_ROOT_KEY);
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        assertTrue("Expected real device mode without AndroidKeyStore to fail closed", threw);
+        assertFalse(WebClipboardPreferences.hasHubE2eeKey(prefs));
+
+        assertEquals("", WebClipboardPreferences.unwrapStoredHubE2eeKey("rawv1:" + VECTOR_ROOT_KEY));
+        assertEquals("", WebClipboardPreferences.unwrapStoredHubE2eeKey(VECTOR_ROOT_KEY));
+
+        prefs.edit().putString(
+                WebClipboardPreferences.PREF_KEY_HUB_E2EE_KEY, "rawv1:" + VECTOR_ROOT_KEY).commit();
+        assertEquals("", WebClipboardPreferences.getHubE2eeKey(prefs));
+
+        prefs.edit().putString(
+                WebClipboardPreferences.PREF_KEY_HUB_E2EE_KEY, VECTOR_ROOT_KEY).commit();
+        assertEquals("", WebClipboardPreferences.getHubE2eeKey(prefs));
     }
 
     private static SharedPreferences configureHub(Context app, String hubUrl, String e2eeKey) {

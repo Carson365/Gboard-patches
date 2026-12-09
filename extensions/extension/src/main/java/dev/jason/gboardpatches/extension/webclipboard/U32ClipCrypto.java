@@ -285,8 +285,15 @@ public final class U32ClipCrypto {
         return B64_URL_ENCODER.encodeToString(combined);
     }
 
+    public static int envelopeVersion(JSONObject envelope) {
+        if (envelope == null) {
+            return 0;
+        }
+        return envelope.has("enc_v") ? envelope.optInt("enc_v", 0) : envelope.optInt("v", 0);
+    }
+
     public DecryptedClip decryptClipPayload(JSONObject envelope) {
-        if (envelope == null || envelope.optInt("v", 1) != ENVELOPE_VERSION) {
+        if (envelope == null || envelopeVersion(envelope) != ENVELOPE_VERSION) {
             return null;
         }
         String envKfp = envelope.optString("kfp", "");

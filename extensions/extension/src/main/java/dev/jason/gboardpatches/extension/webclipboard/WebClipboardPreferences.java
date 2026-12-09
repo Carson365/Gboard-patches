@@ -41,6 +41,7 @@ public final class WebClipboardPreferences {
     private static final String WRAPPED_KEY_PREFIX_RAW = "rawv1:";
     private static final byte[] E2EE_WRAP_AAD =
             "u32-clip-pref-e2ee-key-v1".getBytes(StandardCharsets.UTF_8);
+    private static volatile boolean forceRealDeviceModeForTests;
 
     public static final boolean DEFAULT_ENABLED = false;
     public static final int DEFAULT_PORT = 8080;
@@ -406,16 +407,41 @@ public final class WebClipboardPreferences {
         preferences.edit().putString(PREF_KEY_HUB_E2EE_KEY, encoded).commit();
     }
 
+    static void setForceRealDeviceModeForTests(boolean forceRealDevice) {
+        forceRealDeviceModeForTests = forceRealDevice;
+    }
+
+    static boolean isUnitTestRuntime() {
+        if (forceRealDeviceModeForTests) {
+            return false;
+        }
+        String fingerprint = android.os.Build.FINGERPRINT;
+        if ("robolectric".equalsIgnoreCase(fingerprint)) {
+            return true;
+        }
+        String vmName = System.getProperty("java.vm.name", "");
+        String runtimeName = System.getProperty("java.runtime.name", "");
+        boolean isAndroidRuntime = "Dalvik".equalsIgnoreCase(vmName)
+                || runtimeName.toLowerCase(Locale.US).contains("android");
+        return !isAndroidRuntime && (fingerprint == null || fingerprint.isEmpty());
+    }
+
     static String wrapHubE2eeKey(String canonicalRoomKey) {
+        Throwable keyStoreError = null;
         try {
             SecretKey wrapKey = getOrCreateKeyStoreWrapKey();
             if (wrapKey != null) {
                 return wrapWithSecretKey(wrapKey, canonicalRoomKey);
             }
-        } catch (Throwable ignored) {
-            // Robolectric / host JVM unit tests do not ship AndroidKeyStore.
+        } catch (Throwable t) {
+            keyStoreError = t;
         }
-        return WRAPPED_KEY_PREFIX_RAW + canonicalRoomKey;
+        if (isUnitTestRuntime()) {
+            return WRAPPED_KEY_PREFIX_RAW + canonicalRoomKey;
+        }
+        throw new IllegalStateException(
+                "AndroidKeyStore is required to store the E2EE room key securely.",
+                keyStoreError);
     }
 
     static String unwrapStoredHubE2eeKey(String stored) {
@@ -436,6 +462,10 @@ public final class WebClipboardPreferences {
             } catch (Throwable ignored) {
                 return "";
             }
+        }
+        if (!isUnitTestRuntime()) {
+            // Never accept unwrapped/raw keys on real Android hardware; fail closed.
+            return "";
         }
         if (trimmed.startsWith(WRAPPED_KEY_PREFIX_RAW)) {
             String candidate = trimmed.substring(WRAPPED_KEY_PREFIX_RAW.length()).trim();
