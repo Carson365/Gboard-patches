@@ -511,6 +511,284 @@ public final class GboardWebClipboardEditSyncTest {
     }
 
     @Test
+    public void applySinceBatchClearDeletesOnlyUnpinnedBeforeClearTsSuppressesPreClearAndShortCircuitsDeletes()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        configureHub(app, "http://127.0.0.1:9");
+
+        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
+        cm.setPrimaryClip(ClipData.newPlainText("local", "untouched-before-clear"));
+
+        InMemoryClipProvider provider = new InMemoryClipProvider();
+        provider.putRow(1L, "old-unpinned-1", 0, 1000L);
+        provider.putRow(2L, "old-unpinned-2", 0, 2000L);
+        provider.putRow(3L, "pinned-keep", 1, 1000L);
+        provider.putRow(4L, "special-keep", 2, 1000L);
+        provider.putRow(5L, "newer-local-keep", 0, 2500L);
+        Robolectric.buildContentProvider(InMemoryClipProvider.class)
+                .create(app.getPackageName() + ".clipboard_content");
+        InMemoryClipProvider.activeInstance = provider;
+
+        JSONArray items = new JSONArray();
+        // Pre-clear clip in same batch must be skipped (neither inserted nor set as primary).
+        items.put(new JSONObject()
+                .put("ts_ms", 1500L)
+                .put("source", "web")
+                .put("kind", "text")
+                .put("text", "pre-clear-ignored"));
+        // Native clear payload matching hub /clip/api/since format.
+        items.put(new JSONObject()
+                .put("ok", true)
+                .put("id", 0)
+                .put("sha256", "")
+                .put("text", "")
+                .put("kind", "clear")
+                .put("deleted", false)
+                .put("source", "web")
+                .put("ts_ms", 2000L));
+        // Redundant per-item delete tombstones emitted alongside clear at ts_ms=2000.
+        items.put(new JSONObject()
+                .put("id", 101)
+                .put("sha256", sha256Hex("old-unpinned-1"))
+                .put("text", "old-unpinned-1")
+                .put("kind", "delete")
+                .put("deleted", true)
+                .put("source", "web")
+                .put("ts_ms", 2000L)
+                .put("pinned", false));
+        items.put(new JSONObject()
+                .put("id", 102)
+                .put("sha256", sha256Hex("old-unpinned-2"))
+                .put("text", "old-unpinned-2")
+                .put("kind", "delete")
+                .put("deleted", true)
+                .put("source", "web")
+                .put("ts_ms", 2000L)
+                .put("pinned", false));
+        // Newer clip created after clear must still be applied.
+        items.put(new JSONObject()
+                .put("ts_ms", 2600L)
+                .put("source", "desktop")
+                .put("kind", "text")
+                .put("text", "post-clear-new"));
+
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        boolean applied = U32HubSyncClient.applySinceBatch(app, "phone", prefs, items);
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        assertTrue(applied);
+        assertFalse(provider.rows.containsKey(1L));
+        assertFalse(provider.rows.containsKey(2L));
+        assertFalse(provider.rows.containsValue("pre-clear-ignored"));
+        assertEquals("pinned-keep", provider.rows.get(3L));
+        assertEquals("special-keep", provider.rows.get(4L));
+        assertEquals("newer-local-keep", provider.rows.get(5L));
+
+        // Only 1 query for clear; the 2 redundant deletes at ts_ms=2000 were short-circuited.
+        assertEquals(1, provider.queryCalls.get());
+        assertEquals(2, provider.deleteCalls.get());
+
+        // Self-suppression prevents deleted rows from bouncing back to /clip/api/delete.
+        assertTrue(U32HubSyncClient.shouldSuppressLocalDelete("old-unpinned-1"));
+        assertTrue(U32HubSyncClient.shouldSuppressLocalDelete("old-unpinned-2"));
+
+        assertNotNull(cm.getPrimaryClip());
+        assertEquals("post-clear-new", cm.getPrimaryClip().getItemAt(0).getText().toString());
+        assertEquals(2600L, WebClipboardPreferences.getHubLastTsMs(prefs));
+        assertEquals(2600L, U32HubSyncClient.getLastKnownServerTsMsForTests());
+    }
+
+    @Test
+    public void liveSseClearEventDeletesUnpinnedRowsSuppressesEchoAndShortCircuitsFollowingDeletes()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        configureHub(app, "http://127.0.0.1:9");
+
+        InMemoryClipProvider provider = new InMemoryClipProvider();
+        provider.putRow(10L, "unpinned-a", 0, 1500L);
+        provider.putRow(11L, "unpinned-b", 0, 2900L);
+        provider.putRow(12L, "pinned-stay", 1, 1000L);
+        provider.putRow(13L, "post-clear-stay", 0, 3500L);
+        Robolectric.buildContentProvider(InMemoryClipProvider.class)
+                .create(app.getPackageName() + ".clipboard_content");
+        InMemoryClipProvider.activeInstance = provider;
+
+        Map<Long, GboardClipboardSnapshotReconciler.ClipRow> seed = new LinkedHashMap<>();
+        seed.put(10L, new GboardClipboardSnapshotReconciler.ClipRow("unpinned-a", false));
+        seed.put(11L, new GboardClipboardSnapshotReconciler.ClipRow("unpinned-b", false));
+        seed.put(12L, new GboardClipboardSnapshotReconciler.ClipRow("pinned-stay", true));
+        seed.put(13L, new GboardClipboardSnapshotReconciler.ClipRow("post-clear-stay", false));
+        GboardClipboardSnapshotReconciler.setQueryOverrideForTests(ctx -> seed);
+        GboardClipboardSnapshotReconciler.reconcileNow(app, "seed");
+
+        AtomicInteger outboundDeleteCalls = new AtomicInteger();
+        CountDownLatch releasePostClearDelete = new CountDownLatch(1);
+        CountDownLatch streamFinished = new CountDownLatch(1);
+
+        server = new TestHttpServer();
+        server.route("/clip/api/delete", (req, out) -> {
+            outboundDeleteCalls.incrementAndGet();
+            sendJson(out, 200, "{\"ok\":true}");
+        });
+        server.route("/clip/api/events", (req, out) -> {
+            String initialLive = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: text/event-stream\r\n"
+                    + "Connection: close\r\n\r\n"
+                    + "id: 1000\n"
+                    + "event: ready\n"
+                    + "data: {\"server_ts_ms\":1000,\"replay_count\":0}\n\n"
+                    + "id: 3000\n"
+                    + "event: clear\n"
+                    + "data: {\"ok\":true,\"id\":0,\"kind\":\"clear\",\"source\":\"web\",\"ts_ms\":3000,\"deleted\":2}\n\n"
+                    + "id: 3000\n"
+                    + "event: delete\n"
+                    + "data: {\"id\":101,\"sha256\":\"" + sha256Hex("unpinned-a")
+                    + "\",\"text\":\"unpinned-a\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":3000,\"pinned\":false}\n\n"
+                    + "id: 3000\n"
+                    + "event: delete\n"
+                    + "data: {\"id\":102,\"sha256\":\"" + sha256Hex("unpinned-b")
+                    + "\",\"text\":\"unpinned-b\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":3000,\"pinned\":false}\n\n";
+            out.write(initialLive.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+
+            releasePostClearDelete.await(5, TimeUnit.SECONDS);
+
+            String postClearDelete = "id: 3600\n"
+                    + "event: delete\n"
+                    + "data: {\"id\":103,\"sha256\":\"" + sha256Hex("post-clear-stay")
+                    + "\",\"text\":\"post-clear-stay\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":3600,\"pinned\":false}\n\n";
+            out.write(postClearDelete.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            streamFinished.countDown();
+            try {
+                Thread.sleep(1000L);
+            } catch (InterruptedException ignored) {
+            }
+        });
+        server.start();
+        configureHub(app, "http://127.0.0.1:" + server.port());
+
+        GboardWebClipboardCaptureBootstrap.onWindowShown(app);
+
+        long deadline = System.currentTimeMillis() + 5_000L;
+        SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+        while (System.currentTimeMillis() < deadline) {
+            if (!provider.rows.containsKey(10L)
+                    && !provider.rows.containsKey(11L)
+                    && WebClipboardPreferences.getHubLastTsMs(prefs) >= 3000L) {
+                break;
+            }
+            Thread.sleep(20L);
+        }
+
+        assertFalse(provider.rows.containsKey(10L));
+        assertFalse(provider.rows.containsKey(11L));
+        assertEquals("pinned-stay", provider.rows.get(12L));
+        assertEquals("post-clear-stay", provider.rows.get(13L));
+        assertEquals(1, provider.queryCalls.get());
+        assertEquals(2, provider.deleteCalls.get());
+        assertTrue(U32HubSyncClient.shouldSuppressLocalDelete("unpinned-a"));
+        assertTrue(U32HubSyncClient.shouldSuppressLocalDelete("unpinned-b"));
+        assertNull(GboardClipboardSnapshotReconciler.getCachedRow(10L));
+        assertNull(GboardClipboardSnapshotReconciler.getCachedRow(11L));
+        assertEquals(3000L, WebClipboardPreferences.getHubLastTsMs(prefs));
+        assertEquals(3000L, U32HubSyncClient.getLastKnownServerTsMsForTests());
+
+        // Reconciler pass after clear must NOT emit outbound /clip/api/delete.
+        seed.remove(10L);
+        seed.remove(11L);
+        GboardClipboardSnapshotReconciler.reconcileNow(app, "after_clear");
+        Thread.sleep(80L);
+        assertEquals(0, outboundDeleteCalls.get());
+
+        // A later delete AFTER clearTsMs (3600 > 3000) still runs normally.
+        releasePostClearDelete.countDown();
+        assertTrue(streamFinished.await(5, TimeUnit.SECONDS));
+        long postDeadline = System.currentTimeMillis() + 5_000L;
+        while (System.currentTimeMillis() < postDeadline && provider.rows.containsKey(13L)) {
+            Thread.sleep(20L);
+        }
+        assertFalse(provider.rows.containsKey(13L));
+        assertEquals(3600L, WebClipboardPreferences.getHubLastTsMs(prefs));
+        assertEquals(0, outboundDeleteCalls.get());
+    }
+
+    @Test
+    public void sseReplayWithClearAndFollowingDeletesAppliesInOneShotAndUpdatesCursor()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        configureHub(app, "http://127.0.0.1:9");
+
+        InMemoryClipProvider provider = new InMemoryClipProvider();
+        provider.putRow(20L, "replay-old", 0, 1000L);
+        provider.putRow(21L, "replay-pinned", 1, 1000L);
+        Robolectric.buildContentProvider(InMemoryClipProvider.class)
+                .create(app.getPackageName() + ".clipboard_content");
+        InMemoryClipProvider.activeInstance = provider;
+
+        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
+        List<String> primaryClipSequence = new CopyOnWriteArrayList<>();
+        ClipboardManager.OnPrimaryClipChangedListener listener = () -> {
+            ClipData cd = cm.getPrimaryClip();
+            if (cd != null && cd.getItemCount() > 0 && cd.getItemAt(0).getText() != null) {
+                primaryClipSequence.add(cd.getItemAt(0).getText().toString());
+            }
+        };
+        cm.addPrimaryClipChangedListener(listener);
+
+        try {
+            server = new TestHttpServer();
+            server.route("/clip/api/events", (req, out) -> {
+                String replayStream = "HTTP/1.1 200 OK\r\n"
+                        + "Content-Type: text/event-stream\r\n"
+                        + "Connection: close\r\n\r\n"
+                        + "id: 4000\n"
+                        + "event: ready\n"
+                        + "data: {\"server_ts_ms\":4200,\"replay_count\":3}\n\n"
+                        + "id: 4000\n"
+                        + "event: clear\n"
+                        + "data: {\"ok\":true,\"id\":0,\"sha256\":\"\",\"text\":\"\",\"kind\":\"clear\",\"deleted\":false,\"source\":\"web\",\"ts_ms\":4000}\n\n"
+                        + "id: 4000\n"
+                        + "event: delete\n"
+                        + "data: {\"id\":201,\"sha256\":\"" + sha256Hex("replay-old")
+                        + "\",\"text\":\"replay-old\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":4000,\"pinned\":false}\n\n"
+                        + "id: 4200\n"
+                        + "event: clip\n"
+                        + "data: {\"ts_ms\":4200,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"replay-after-clear\"}\n\n";
+                out.write(replayStream.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                try {
+                    Thread.sleep(1000L);
+                } catch (InterruptedException ignored) {
+                }
+            });
+            server.start();
+            configureHub(app, "http://127.0.0.1:" + server.port());
+
+            GboardWebClipboardCaptureBootstrap.onWindowShown(app);
+
+            long deadline = System.currentTimeMillis() + 5_000L;
+            while (System.currentTimeMillis() < deadline) {
+                ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+                if (!provider.rows.containsKey(20L) && !primaryClipSequence.isEmpty()) {
+                    break;
+                }
+                Thread.sleep(20L);
+            }
+
+            assertFalse(provider.rows.containsKey(20L));
+            assertEquals("replay-pinned", provider.rows.get(21L));
+            assertEquals(1, provider.queryCalls.get());
+            assertEquals(Collections.singletonList("replay-after-clear"), primaryClipSequence);
+            SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+            assertEquals(4200L, WebClipboardPreferences.getHubLastTsMs(prefs));
+            assertEquals(4200L, U32HubSyncClient.getLastKnownServerTsMsForTests());
+        } finally {
+            cm.removePrimaryClipChangedListener(listener);
+        }
+    }
+
+    @Test
     public void httpRequestReturnsNullOnNon2xxAndSucceedsOn200() throws Exception {
         server = new TestHttpServer();
         server.route("/clip/api/fail", (req, out) ->
@@ -788,6 +1066,16 @@ public final class GboardWebClipboardEditSyncTest {
     public static final class InMemoryClipProvider extends ContentProvider {
         static volatile InMemoryClipProvider activeInstance;
         final Map<Long, String> rows = new LinkedHashMap<>();
+        final Map<Long, Integer> itemTypes = new LinkedHashMap<>();
+        final Map<Long, Long> timestamps = new LinkedHashMap<>();
+        final AtomicInteger queryCalls = new AtomicInteger();
+        final AtomicInteger deleteCalls = new AtomicInteger();
+
+        void putRow(long id, String text, int itemType, long timestamp) {
+            rows.put(id, text);
+            itemTypes.put(id, itemType);
+            timestamps.put(id, timestamp);
+        }
 
         @Override public boolean onCreate() {
             activeInstance = this;
@@ -796,9 +1084,14 @@ public final class GboardWebClipboardEditSyncTest {
 
         @Override public Cursor query(Uri u, String[] p, String s, String[] a, String o) {
             InMemoryClipProvider target = activeInstance != null ? activeInstance : this;
-            MatrixCursor c = new MatrixCursor(new String[]{"_id", "text", "item_type", "entity_type"});
+            target.queryCalls.incrementAndGet();
+            MatrixCursor c = new MatrixCursor(
+                    new String[]{"_id", "text", "item_type", "entity_type", "timestamp"});
             for (Map.Entry<Long, String> e : target.rows.entrySet()) {
-                c.addRow(new Object[]{e.getKey(), e.getValue(), 0, 0});
+                long id = e.getKey();
+                int itemType = target.itemTypes.containsKey(id) ? target.itemTypes.get(id) : 0;
+                long ts = target.timestamps.containsKey(id) ? target.timestamps.get(id) : 0L;
+                c.addRow(new Object[]{id, e.getValue(), itemType, 0, ts});
             }
             return c;
         }
@@ -812,12 +1105,23 @@ public final class GboardWebClipboardEditSyncTest {
                 id = System.currentTimeMillis();
             }
             target.rows.put(id, v.getAsString("text"));
+            Integer itemType = v.getAsInteger("item_type");
+            if (itemType != null) {
+                target.itemTypes.put(id, itemType);
+            }
+            Long ts = v.getAsLong("timestamp");
+            if (ts != null) {
+                target.timestamps.put(id, ts);
+            }
             return ContentUris.withAppendedId(u, id);
         }
 
         @Override public int delete(Uri u, String s, String[] a) {
             InMemoryClipProvider target = activeInstance != null ? activeInstance : this;
+            target.deleteCalls.incrementAndGet();
             long id = ContentUris.parseId(u);
+            target.itemTypes.remove(id);
+            target.timestamps.remove(id);
             return target.rows.remove(id) != null ? 1 : 0;
         }
 
