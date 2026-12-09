@@ -725,6 +725,7 @@ public final class GboardWebClipboardEditSyncTest {
         Robolectric.buildContentProvider(InMemoryClipProvider.class)
                 .create(app.getPackageName() + ".clipboard_content");
         InMemoryClipProvider.activeInstance = provider;
+        GboardClipboardSnapshotReconciler.setQueryOverrideForTests(ctx -> Collections.emptyMap());
 
         ClipboardManager cm = app.getSystemService(ClipboardManager.class);
         List<String> primaryClipSequence = new CopyOnWriteArrayList<>();
