@@ -184,9 +184,17 @@ public final class U32ClipE2eeTest {
                 .put("client_id", "cid-tampered")));
         assertNull(crypto.decryptClipPayload(new JSONObject(validEnv.toString())
                 .put("kfp", "0000000000000000")));
-        char flipped = ct.charAt(ct.length() - 1) == 'A' ? 'B' : 'A';
+        // Flip a middle Base64 character so decoded ciphertext bytes always change
+        // (trailing alphabet variants can be padding-bit-equivalent).
+        int flipAt = Math.max(1, ct.length() / 2);
+        char flipped = ct.charAt(flipAt) == 'A' ? 'B' : 'A';
+        String tamperedCt = ct.substring(0, flipAt) + flipped + ct.substring(flipAt + 1);
         assertNull(crypto.decryptClipPayload(new JSONObject(validEnv.toString())
-                .put("ct", ct.substring(0, ct.length() - 1) + flipped)));
+                .put("ct", tamperedCt)));
+        // Missing kfp must also fail closed under the unversioned E2EE wire.
+        JSONObject missingKfp = new JSONObject(validEnv.toString());
+        missingKfp.remove("kfp");
+        assertNull(crypto.decryptClipPayload(missingKfp));
     }
 
     @Test
