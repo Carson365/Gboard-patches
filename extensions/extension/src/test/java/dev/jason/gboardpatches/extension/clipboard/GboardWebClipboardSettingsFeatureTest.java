@@ -49,6 +49,40 @@ public final class GboardWebClipboardSettingsFeatureTest {
                 ((GboardPatchesSettingsContract.ToggleRow) screen.getRows().get(0)).getSummary());
     }
 
+    @Test
+    public void e2eeRowsDisplayFingerprintAndGenerateKeySavesValidRoomKey() {
+        InMemorySharedPreferences preferences = new InMemorySharedPreferences();
+        WebClipboardPreferences.ensureDefaults(preferences);
+        CapturingHost host = new CapturingHost(preferences);
+
+        GboardPatchesSettingsContract.Screen initial =
+                new GboardWebClipboardSettingsFeature().buildScreen(host);
+        GboardPatchesSettingsContract.SelectorRow keyRow =
+                findSelectorRow(initial, "E2EE Room Key");
+        Assert.assertEquals("Not set", keyRow.getCurrentValue());
+
+        GboardPatchesSettingsContract.CommandRow generateRow = null;
+        for (GboardPatchesSettingsContract.Row row : initial.getRows()) {
+            if (row instanceof GboardPatchesSettingsContract.CommandRow cmd
+                    && "Generate New E2EE Room Key".equals(row.getTitle().toString())) {
+                generateRow = cmd;
+                break;
+            }
+        }
+        Assert.assertNotNull(generateRow);
+        generateRow.getAction().run();
+
+        Assert.assertTrue(WebClipboardPreferences.hasHubE2eeKey(preferences));
+        String kfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
+        Assert.assertEquals(16, kfp.length());
+
+        GboardPatchesSettingsContract.Screen updated =
+                new GboardWebClipboardSettingsFeature().buildScreen(host);
+        GboardPatchesSettingsContract.SelectorRow updatedKeyRow =
+                findSelectorRow(updated, "E2EE Room Key");
+        Assert.assertTrue(updatedKeyRow.getCurrentValue().contains(kfp.substring(0, 8)));
+    }
+
     private static GboardPatchesSettingsContract.SelectorRow findSelectorRow(
             GboardPatchesSettingsContract.Screen screen,
             String titlePrefix) {
