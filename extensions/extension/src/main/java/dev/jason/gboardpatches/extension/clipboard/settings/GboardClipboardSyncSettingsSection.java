@@ -103,7 +103,7 @@ final class GboardClipboardSyncSettingsSection {
         } else if (U32HubSyncClient.isSseRunning()) {
             statusText = "Live E2EE SSE connected (" + hubUrl + ")";
         } else {
-            statusText = "Active E2EE v2 (syncs on copy & keyboard open)";
+            statusText = "Active E2EE (syncs on copy & keyboard open)";
         }
 
         List<GboardPatchesSettingsContract.Row> syncRows = new ArrayList<>();

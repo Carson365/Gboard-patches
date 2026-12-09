@@ -351,7 +351,6 @@ public final class U32HubSyncClient {
                 String clientId = UUID.randomUUID().toString();
                 String normOld = U32ClipCrypto.normalizeNewlines(oldText);
                 String normNew = U32ClipCrypto.normalizeNewlines(newText);
-                payload.put("v", U32ClipCrypto.ENVELOPE_VERSION);
                 payload.put("client_id", clientId);
                 payload.put("kfp", crypto.getKfp());
                 payload.put("kind", "text");
@@ -421,7 +420,6 @@ public final class U32HubSyncClient {
                 JSONObject payload = new JSONObject();
                 String clientId = UUID.randomUUID().toString();
                 String normText = U32ClipCrypto.normalizeNewlines(text);
-                payload.put("v", U32ClipCrypto.ENVELOPE_VERSION);
                 payload.put("client_id", clientId);
                 payload.put("kfp", crypto.getKfp());
                 payload.put("kind", "text");
@@ -473,7 +471,6 @@ public final class U32HubSyncClient {
                 }
                 JSONObject payload = new JSONObject();
                 String normText = U32ClipCrypto.normalizeNewlines(text);
-                payload.put("v", U32ClipCrypto.ENVELOPE_VERSION);
                 payload.put("dedupe_tag", crypto.dedupeTagText(normText));
                 payload.put("sender_tag", crypto.senderTag(device));
                 String resp = httpRequest(hubUrl + "/clip/api/delete", "POST", token,
@@ -547,7 +544,6 @@ public final class U32HubSyncClient {
                     return;
                 }
                 JSONObject payload = new JSONObject();
-                payload.put("v", U32ClipCrypto.ENVELOPE_VERSION);
                 payload.put("client_id", clientId);
                 payload.put("kfp", crypto.getKfp());
                 payload.put("kind", "image");
@@ -722,16 +718,15 @@ public final class U32HubSyncClient {
             logWarn("u32 skipping inbound item: E2EE key missing or unreadable", null);
             return null;
         }
-        int version = U32ClipCrypto.envelopeVersion(item);
-        if (version != U32ClipCrypto.ENVELOPE_VERSION) {
-            logWarn("u32 skipping inbound item: unsupported wire version " + version, null);
-            return null;
-        }
         long tsMs = item.optLong("ts_ms", 0L);
         String senderTag = item.optString("sender_tag", "");
         boolean ownSource = !senderTag.isEmpty() && crypto.senderTag(device).equals(senderTag);
 
         if (isClearItem(item)) {
+            if (senderTag.isEmpty()) {
+                logWarn("u32 skipping clear: missing sender_tag", null);
+                return null;
+            }
             return new ResolvedInboundItem(
                     item, tsMs, true, false, false, ownSource,
                     "clear", "", "", "");
@@ -741,8 +736,8 @@ public final class U32HubSyncClient {
                 || "delete".equalsIgnoreCase(rawKind)
                 || "deleted".equalsIgnoreCase(rawKind)) {
             String dedupeTag = item.optString("dedupe_tag", "");
-            if (dedupeTag.isEmpty()) {
-                logWarn("u32 skipping v2 delete: missing dedupe_tag", null);
+            if (dedupeTag.isEmpty() || senderTag.isEmpty()) {
+                logWarn("u32 skipping delete: missing dedupe_tag or sender_tag", null);
                 return null;
             }
             return new ResolvedInboundItem(
@@ -751,7 +746,7 @@ public final class U32HubSyncClient {
         }
         U32ClipCrypto.DecryptedClip dec = crypto.decryptClipPayload(item);
         if (dec == null) {
-            logWarn("u32 skipping v2 clip: decryption or kfp check failed", null);
+            logWarn("u32 skipping clip: missing E2EE fields or decryption failed", null);
             return null;
         }
         boolean own = ownSource || isSameSourceDevice(device, dec.source);

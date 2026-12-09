@@ -13,13 +13,15 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * End-to-end encryption primitives for u32.top Universal Clipboard Sync (wire format v2).
+ * End-to-end encryption primitives for u32.top Universal Clipboard Sync.
+ *
+ * <p>The JSON wire protocol is unversioned and E2EE-only. Internal HKDF salt / AAD domain
+ * tags still embed {@code v=2} for crypto domain separation; those are not wire fields.
  *
  * <p>Uses only built-in Java / Android API 26+ cryptography primitives (HKDF-SHA256,
  * HMAC-SHA256, AES-256-GCM, {@link Base64#getUrlEncoder()}).
  */
 public final class U32ClipCrypto {
-    public static final int ENVELOPE_VERSION = 2;
     public static final String KEY_PREFIX = "u32k1_";
     public static final int MASTER_KEY_BYTES = 32;
     public static final int IV_BYTES = 12;
@@ -285,24 +287,20 @@ public final class U32ClipCrypto {
         return B64_URL_ENCODER.encodeToString(combined);
     }
 
-    public static int envelopeVersion(JSONObject envelope) {
-        if (envelope == null) {
-            return 0;
-        }
-        return envelope.has("enc_v") ? envelope.optInt("enc_v", 0) : envelope.optInt("v", 0);
-    }
-
     public DecryptedClip decryptClipPayload(JSONObject envelope) {
-        if (envelope == null || envelopeVersion(envelope) != ENVELOPE_VERSION) {
+        if (envelope == null) {
             return null;
         }
         String envKfp = envelope.optString("kfp", "");
-        if (!envKfp.isEmpty() && !kfp.equals(envKfp)) {
+        if (envKfp.isEmpty() || !kfp.equals(envKfp)) {
             return null;
         }
         String clientId = envelope.optString("client_id", "");
-        String kind = envelope.optString("kind", "text");
+        String kind = envelope.optString("kind", "");
         String ctB64 = envelope.optString("ct", "");
+        if (ctB64.isEmpty()) {
+            ctB64 = envelope.optString("payload_ct", "");
+        }
         if (clientId.isEmpty() || kind.isEmpty() || ctB64.isEmpty()) {
             return null;
         }
@@ -313,8 +311,7 @@ public final class U32ClipCrypto {
             }
             byte[] iv = Arrays.copyOfRange(combined, 0, IV_BYTES);
             byte[] ctAndTag = Arrays.copyOfRange(combined, IV_BYTES, combined.length);
-            String effectiveKfp = envKfp.isEmpty() ? kfp : envKfp;
-            byte[] pt = aesGcmDecrypt(encKeyBytes, iv, ctAndTag, clipAad(clientId, kind, effectiveKfp));
+            byte[] pt = aesGcmDecrypt(encKeyBytes, iv, ctAndTag, clipAad(clientId, kind, envKfp));
             JSONObject inner = new JSONObject(new String(pt, StandardCharsets.UTF_8));
             String innerCid = inner.optString("client_id", clientId);
             if (!clientId.equals(innerCid)) {

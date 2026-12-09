@@ -163,7 +163,8 @@ public final class GboardWebClipboardEditSyncTest {
         assertTrue(secondEditLatch.await(5, TimeUnit.SECONDS));
         JSONObject payload = new JSONObject(requests.get(requests.size() - 1));
         U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
-        assertEquals(2, payload.getInt("v"));
+        assertFalse(payload.has("v"));
+        assertFalse(payload.has("enc_v"));
         assertFalse(payload.has("old_sha256"));
         assertFalse(payload.has("text"));
         assertEquals(crypto.dedupeTagText("before edit"), payload.getString("old_tag"));
@@ -213,7 +214,8 @@ public final class GboardWebClipboardEditSyncTest {
         assertEquals(1, deleteBodies.size());
         JSONObject payload = new JSONObject(deleteBodies.get(0));
         U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
-        assertEquals(2, payload.getInt("v"));
+        assertFalse(payload.has("v"));
+        assertFalse(payload.has("enc_v"));
         assertFalse(payload.has("sha256"));
         assertFalse(payload.has("text"));
         assertEquals(crypto.dedupeTagText("delete immediately"), payload.getString("dedupe_tag"));
@@ -861,7 +863,6 @@ public final class GboardWebClipboardEditSyncTest {
             String text,
             String replacedOldText) throws Exception {
         JSONObject obj = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", tsMs)
                 .put("client_id", clientId)
                 .put("kfp", crypto.getKfp())
@@ -882,7 +883,6 @@ public final class GboardWebClipboardEditSyncTest {
             String text,
             boolean pinned) throws Exception {
         return new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", tsMs)
                 .put("kind", "delete")
                 .put("deleted", true)
@@ -896,7 +896,6 @@ public final class GboardWebClipboardEditSyncTest {
             long tsMs,
             String source) throws Exception {
         return new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", tsMs)
                 .put("kind", "clear")
                 .put("sender_tag", crypto.senderTag(source));

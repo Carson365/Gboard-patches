@@ -101,7 +101,6 @@ public final class U32ClipE2eeTest {
         assertEquals(expectedTextCt, actualTextCt);
 
         JSONObject env1 = new JSONObject()
-                .put("v", 2)
                 .put("client_id", cid1)
                 .put("kfp", VECTOR_KFP)
                 .put("kind", "text")
@@ -175,7 +174,6 @@ public final class U32ClipE2eeTest {
         String ct = crypto.encryptClipPayload(
                 "cid-1", "text", "secret text", "", "Windows", "", "", "", "", 0);
         JSONObject validEnv = new JSONObject()
-                .put("v", 2)
                 .put("client_id", "cid-1")
                 .put("kfp", crypto.getKfp())
                 .put("kind", "text")
@@ -299,10 +297,11 @@ public final class U32ClipE2eeTest {
         U32HubSyncClient.pushDeleteAsync(app, "gone item");
         assertTrue(deleteLatch.await(5, TimeUnit.SECONDS));
 
-        // Verify text & image /clip/api/push envelopes
+        // Verify text & image /clip/api/push envelopes (unversioned E2EE wire)
         assertEquals(2, pushBodies.size());
         JSONObject textPush = new JSONObject(pushBodies.get(0));
-        assertEquals(2, textPush.getInt("v"));
+        assertFalse(textPush.has("v"));
+        assertFalse(textPush.has("enc_v"));
         assertEquals(VECTOR_KFP, textPush.getString("kfp"));
         assertEquals("text", textPush.getString("kind"));
         assertFalse(textPush.has("text"));
@@ -320,7 +319,8 @@ public final class U32ClipE2eeTest {
         assertNull(mediaHeaders.get(0).get("x-file-name"));
 
         JSONObject imgPush = new JSONObject(pushBodies.get(1));
-        assertEquals(2, imgPush.getInt("v"));
+        assertFalse(imgPush.has("v"));
+        assertFalse(imgPush.has("enc_v"));
         assertEquals("image", imgPush.getString("kind"));
         assertEquals("test-media-id.enc", imgPush.getString("media_file"));
         assertEquals(crypto.dedupeTagImage(png), imgPush.getString("dedupe_tag"));
@@ -336,7 +336,8 @@ public final class U32ClipE2eeTest {
 
         // Verify edit envelope
         JSONObject editReq = new JSONObject(editBodies.get(0));
-        assertEquals(2, editReq.getInt("v"));
+        assertFalse(editReq.has("v"));
+        assertFalse(editReq.has("enc_v"));
         assertFalse(editReq.has("text"));
         assertFalse(editReq.has("old_text"));
         assertFalse(editReq.has("source"));
@@ -348,7 +349,8 @@ public final class U32ClipE2eeTest {
 
         // Verify delete tombstone
         JSONObject delReq = new JSONObject(deleteBodies.get(0));
-        assertEquals(2, delReq.getInt("v"));
+        assertFalse(delReq.has("v"));
+        assertFalse(delReq.has("enc_v"));
         assertFalse(delReq.has("text"));
         assertFalse(delReq.has("sha256"));
         assertFalse(delReq.has("source"));
@@ -357,7 +359,7 @@ public final class U32ClipE2eeTest {
     }
 
     @Test
-    public void inboundV2ReplayEditDeleteClearAndEchoSuppressionWorkEndToEnd() throws Exception {
+    public void inboundE2eeReplayEditDeleteClearAndEchoSuppressionWorkEndToEnd() throws Exception {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = configureHub(app, "http://127.0.0.1:9", VECTOR_ROOT_KEY);
         U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
@@ -372,7 +374,6 @@ public final class U32ClipE2eeTest {
 
         // Own clip should be suppressed via sender_tag
         JSONObject ownEnv = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", 500L)
                 .put("client_id", "cid-own")
                 .put("kfp", crypto.getKfp())
@@ -384,7 +385,6 @@ public final class U32ClipE2eeTest {
 
         // Remote edit via replaced_tag updates row 101 in-place
         JSONObject remoteEdit = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", 600L)
                 .put("client_id", "cid-edit")
                 .put("kfp", crypto.getKfp())
@@ -396,7 +396,6 @@ public final class U32ClipE2eeTest {
 
         // Remote delete via dedupe_tag deletes row 102
         JSONObject remoteDelete = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", 700L)
                 .put("kind", "delete")
                 .put("deleted", true)
@@ -405,7 +404,6 @@ public final class U32ClipE2eeTest {
 
         // Remote new primary text clip
         JSONObject remoteNew = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", 800L)
                 .put("client_id", "cid-new")
                 .put("kfp", crypto.getKfp())
@@ -414,10 +412,9 @@ public final class U32ClipE2eeTest {
                 .put("ct", crypto.encryptClipPayload(
                         "cid-new", "text", "brand new primary", "", "Windows-PC", "", "", "", "", 0));
 
-        // Undecryptable v2 envelope from wrong key must be skipped safely without crashing
+        // Undecryptable envelope from wrong key must be skipped safely without crashing
         U32ClipCrypto wrongCrypto = U32ClipCrypto.fromRoomKey(U32ClipCrypto.generateRoomKey());
         JSONObject wrongKeyEnv = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", 850L)
                 .put("client_id", "cid-bad")
                 .put("kfp", wrongCrypto.getKfp())
@@ -446,7 +443,6 @@ public final class U32ClipE2eeTest {
 
         // Remote clear via sender_tag clears remaining unpinned row 101
         JSONObject remoteClear = new JSONObject()
-                .put("v", 2)
                 .put("ts_ms", 900L)
                 .put("kind", "clear")
                 .put("sender_tag", crypto.senderTag("Windows-PC"));
@@ -493,29 +489,35 @@ public final class U32ClipE2eeTest {
         assertTrue("Expected zero HTTP requests without E2EE key", requests.isEmpty());
 
         U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
-        JSONObject v2Item = new JSONObject()
-                .put("v", 2)
+        JSONObject e2eeItem = new JSONObject()
                 .put("ts_ms", 100L)
-                .put("client_id", "cid-v2")
+                .put("client_id", "cid-e2ee")
                 .put("kfp", crypto.getKfp())
                 .put("kind", "text")
                 .put("sender_tag", crypto.senderTag("Windows-PC"))
                 .put("ct", crypto.encryptClipPayload(
-                        "cid-v2", "text", "hidden v2", "", "Windows-PC", "", "", "", "", 0));
-        JSONObject v1Item = new JSONObject()
-                .put("v", 1)
+                        "cid-e2ee", "text", "hidden e2ee", "", "Windows-PC", "", "", "", "", 0));
+        JSONObject plaintextItem = new JSONObject()
                 .put("ts_ms", 200L)
                 .put("kind", "text")
                 .put("source", "Windows-PC")
-                .put("text", "legacy v1 clip");
+                .put("text", "legacy plaintext clip");
 
         assertFalse(U32HubSyncClient.applySinceBatch(
-                app, "Pixel-Test", prefs, new JSONArray().put(v2Item).put(v1Item)));
-        assertNull(U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, v1Item, true));
+                app, "Pixel-Test", prefs, new JSONArray().put(e2eeItem).put(plaintextItem)));
+        assertNull(U32HubSyncClient.applyInboundClipItem(
+                app, "Pixel-Test", prefs, plaintextItem, true));
         assertFalse(U32HubSyncClient.applyInboundClear(
-                app, "Pixel-Test", prefs, new JSONObject().put("v", 1).put("kind", "clear").put("ts_ms", 300L)));
+                app, "Pixel-Test", prefs, new JSONObject().put("kind", "clear").put("ts_ms", 300L)));
         U32HubSyncClient.applyInboundDelete(
-                app, "Pixel-Test", prefs, new JSONObject().put("v", 1).put("kind", "delete").put("deleted", true).put("text", "legacy").put("ts_ms", 400L));
+                app,
+                "Pixel-Test",
+                prefs,
+                new JSONObject()
+                        .put("kind", "delete")
+                        .put("deleted", true)
+                        .put("text", "legacy")
+                        .put("ts_ms", 400L));
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
 
         ClipboardManager cm = app.getSystemService(ClipboardManager.class);
@@ -524,7 +526,7 @@ public final class U32ClipE2eeTest {
     }
 
     @Test
-    public void inboundV1AndUnversionedPayloadsAreStrictlyRejectedAndEncV2IsAccepted()
+    public void plaintextAndLegacyPayloadsAreStrictlyRejectedAndE2eeEnvelopesAreAccepted()
             throws Exception {
         Context app = RuntimeEnvironment.getApplication();
         SharedPreferences prefs = configureHub(app, "http://127.0.0.1:9", VECTOR_ROOT_KEY);
@@ -537,26 +539,27 @@ public final class U32ClipE2eeTest {
                         .get();
         provider.putRow(201L, "keep-me", 0, 100L);
 
-        // Unversioned and v: 1 clips, edits, deletes, and clears must all be rejected.
-        JSONObject v1Clip = new JSONObject()
+        // Plaintext / legacy clips, edits, deletes, and clears without E2EE fields must
+        // all be rejected. Wire version integers (v / enc_v) are ignored entirely.
+        JSONObject legacyClip = new JSONObject()
                 .put("v", 1)
                 .put("ts_ms", 200L)
                 .put("kind", "text")
                 .put("source", "Windows-PC")
-                .put("text", "v1 plaintext clip");
-        JSONObject unversionedClip = new JSONObject()
+                .put("text", "legacy plaintext clip");
+        JSONObject plaintextClip = new JSONObject()
                 .put("ts_ms", 210L)
                 .put("kind", "text")
                 .put("source", "Windows-PC")
-                .put("text", "unversioned plaintext clip");
-        JSONObject v1Edit = new JSONObject()
+                .put("text", "plaintext clip");
+        JSONObject legacyEdit = new JSONObject()
                 .put("v", 1)
                 .put("ts_ms", 220L)
                 .put("kind", "text")
                 .put("source", "Windows-PC")
                 .put("replaced_sha256", U32HubSyncClient.sha256Hex("keep-me"))
-                .put("text", "v1 hijacked edit");
-        JSONObject v1Delete = new JSONObject()
+                .put("text", "legacy hijacked edit");
+        JSONObject legacyDelete = new JSONObject()
                 .put("v", 1)
                 .put("ts_ms", 230L)
                 .put("kind", "delete")
@@ -564,12 +567,12 @@ public final class U32ClipE2eeTest {
                 .put("source", "Windows-PC")
                 .put("sha256", U32HubSyncClient.sha256Hex("keep-me"))
                 .put("text", "keep-me");
-        JSONObject v1Clear = new JSONObject()
+        JSONObject legacyClear = new JSONObject()
                 .put("v", 1)
                 .put("ts_ms", 240L)
                 .put("kind", "clear")
                 .put("source", "Windows-PC");
-        JSONObject unversionedClear = new JSONObject()
+        JSONObject plaintextClear = new JSONObject()
                 .put("ts_ms", 250L)
                 .put("kind", "clear")
                 .put("source", "Windows-PC");
@@ -579,38 +582,38 @@ public final class U32ClipE2eeTest {
                 "Pixel-Test",
                 prefs,
                 new JSONArray()
-                        .put(v1Clip)
-                        .put(unversionedClip)
-                        .put(v1Edit)
-                        .put(v1Delete)
-                        .put(v1Clear)
-                        .put(unversionedClear)));
-        assertNull(U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, v1Clip, true));
+                        .put(legacyClip)
+                        .put(plaintextClip)
+                        .put(legacyEdit)
+                        .put(legacyDelete)
+                        .put(legacyClear)
+                        .put(plaintextClear)));
         assertNull(U32HubSyncClient.applyInboundClipItem(
-                app, "Pixel-Test", prefs, unversionedClip, true));
-        assertFalse(U32HubSyncClient.applyInboundClear(app, "Pixel-Test", prefs, v1Clear));
-        assertFalse(U32HubSyncClient.applyInboundClear(app, "Pixel-Test", prefs, unversionedClear));
-        U32HubSyncClient.applyInboundDelete(app, "Pixel-Test", prefs, v1Delete);
+                app, "Pixel-Test", prefs, legacyClip, true));
+        assertNull(U32HubSyncClient.applyInboundClipItem(
+                app, "Pixel-Test", prefs, plaintextClip, true));
+        assertFalse(U32HubSyncClient.applyInboundClear(app, "Pixel-Test", prefs, legacyClear));
+        assertFalse(U32HubSyncClient.applyInboundClear(app, "Pixel-Test", prefs, plaintextClear));
+        U32HubSyncClient.applyInboundDelete(app, "Pixel-Test", prefs, legacyDelete);
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
 
         assertEquals("keep-me", provider.rows.get(201L));
         ClipboardManager cm = app.getSystemService(ClipboardManager.class);
         assertNull(cm.getPrimaryClip());
 
-        // enc_v: 2 must be accepted as version 2.
-        JSONObject encV2Clip = new JSONObject()
-                .put("enc_v", 2)
+        // Valid E2EE envelope without any wire version field must be accepted.
+        JSONObject e2eeClip = new JSONObject()
                 .put("ts_ms", 300L)
-                .put("client_id", "cid-encv2")
+                .put("client_id", "cid-e2ee")
                 .put("kfp", crypto.getKfp())
                 .put("kind", "text")
                 .put("sender_tag", crypto.senderTag("Windows-PC"))
                 .put("ct", crypto.encryptClipPayload(
-                        "cid-encv2", "text", "accepted enc_v 2", "", "Windows-PC", "", "", "", "", 0));
-        assertEquals("accepted enc_v 2",
-                U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, encV2Clip, true));
+                        "cid-e2ee", "text", "accepted e2ee", "", "Windows-PC", "", "", "", "", 0));
+        assertEquals("accepted e2ee",
+                U32HubSyncClient.applyInboundClipItem(app, "Pixel-Test", prefs, e2eeClip, true));
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
-        assertEquals("accepted enc_v 2", cm.getPrimaryClip().getItemAt(0).getText().toString());
+        assertEquals("accepted e2ee", cm.getPrimaryClip().getItemAt(0).getText().toString());
     }
 
     @Test
