@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-08T22:29:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.11)\n\nBuilds on `v4.7.0-u32.10` with Refined Option B keyboard-scoped SSE sync, zero-delay hooks, and live drawer refresh:\n\n* **Single-SSE open & replay coalescing**: Keyboard open connects directly to `/clip/api/events?since=<cursor>&compact=1` (with `Last-Event-ID`), coalesces `replay_count > 0` batches so older non-edit clips insert into history and `setPrimaryClip` runs once for the newest replayed non-edit clip.\n* **7s hide grace period**: `onWindowHidden` delays closing SSE by 7s so rapid keyboard reopens reuse the warm stream with zero HTTP requests.\n* **Zero-delay `before`+`after` hooks & RAM snapshot**: Removes artificial debounce/poll delays, updates edits/deletes in-place + refreshes visible drawers, fixes 48-char source matching, and keeps HTTP keep-alive sockets reusable.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.11/patches-4.7.0-u32.11.mpp",
+  "created_at": "2026-12-09T01:25:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.12)\n\nBuilds on `v4.7.0-u32.11` with native `clear` stream handling from `u32.top/clip`:\n\n* **Native `event: clear` / `kind: \"clear\"` sync**: Handles live SSE `event: clear` and `/clip/api/since` / SSE replay `kind: \"clear\"` payloads.\n* **Selective unpinned deletion & echo suppression**: Deletes only unpinned/non-special local Gboard rows at or before `ts_ms` (preserving pinned items and newer clips), suppresses outbound `POST /clip/api/delete` echoes, advances the sync cursor, and refreshes any visible clipboard drawer.\n* **Delete burst short-circuiting**: Short-circuits redundant per-item `delete` events emitted alongside or before `clear` at `ts_ms <= clearTsMs` so large clears finish in one shot.\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.12/patches-4.7.0-u32.12.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.11"
+  "version": "4.7.0-u32.12"
 }

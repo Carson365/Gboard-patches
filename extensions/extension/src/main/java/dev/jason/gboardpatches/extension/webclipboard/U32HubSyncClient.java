@@ -81,6 +81,7 @@ public final class U32HubSyncClient {
     private static volatile String pendingDeletedText = "";
     private static volatile long pendingDeletedUntilMs = 0L;
     private static volatile long lastKnownServerTsMs = 0L;
+    private static volatile long lastClearedServerTsMs = 0L;
     private static volatile Thread sseThread;
     private static volatile HttpURLConnection activeSseConn;
     private static volatile boolean sseConnectedHealthy;
@@ -564,15 +565,30 @@ public final class U32HubSyncClient {
         }
     }
 
+    static boolean isClearItem(JSONObject item) {
+        if (item == null) {
+            return false;
+        }
+        String kind = item.optString("kind", "");
+        String event = item.optString("event", "");
+        return "clear".equalsIgnoreCase(kind) || "clear".equalsIgnoreCase(event);
+    }
+
     static boolean applySinceBatch(
             Context app, String device, SharedPreferences prefs, JSONArray items) {
         if (items == null || items.length() == 0) {
             return false;
         }
         int lastTextIdx = -1;
+        int lastClearIdx = -1;
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null || isSameSourceDevice(device, item.optString("source"))) {
+                continue;
+            }
+            if (isClearItem(item)) {
+                lastClearIdx = i;
+                lastTextIdx = -1;
                 continue;
             }
             String kind = item.optString("kind", "text");
@@ -603,11 +619,20 @@ public final class U32HubSyncClient {
             if (isSameSourceDevice(device, item.optString("source"))) {
                 continue;
             }
+            if (isClearItem(item)) {
+                if (applyInboundClear(app, device, prefs, item)) {
+                    applied = true;
+                }
+                continue;
+            }
             String kind = item.optString("kind", "text");
             if (item.optBoolean("deleted", false)
                     || "delete".equalsIgnoreCase(kind)
                     || "deleted".equalsIgnoreCase(kind)) {
                 applyInboundDelete(app, device, prefs, item);
+                continue;
+            }
+            if (i < lastClearIdx) {
                 continue;
             }
             if (!"text".equals(kind)) {
@@ -798,11 +823,12 @@ public final class U32HubSyncClient {
                             continue;
                         }
                         if (line.isEmpty()) {
+                            long evIdTs = 0L;
                             if (evId != null && !evId.isEmpty()) {
                                 try {
-                                    long idTs = Long.parseLong(evId);
-                                    if (idTs > 0L) {
-                                        updateLastTs(prefs, idTs);
+                                    evIdTs = Long.parseLong(evId);
+                                    if (evIdTs > 0L) {
+                                        updateLastTs(prefs, evIdTs);
                                     }
                                 } catch (NumberFormatException ignored) {
                                 }
@@ -827,11 +853,19 @@ public final class U32HubSyncClient {
                                         } catch (Throwable ignored) {
                                         }
                                     }
-                                } else if ("delete".equals(evType)
+                                } else if ("clear".equals(evType)
+                                        || "delete".equals(evType)
                                         || "clip_delete".equals(evType)
                                         || "clip".equals(evType)
                                         || "edit".equals(evType)) {
-                                    if (("delete".equals(evType) || "clip_delete".equals(evType))
+                                    if ("clear".equals(evType) || isClearItem(item)) {
+                                        if (!isClearItem(item)) {
+                                            item.put("kind", "clear");
+                                        }
+                                        if (item.optLong("ts_ms", 0L) <= 0L && evIdTs > 0L) {
+                                            item.put("ts_ms", evIdTs);
+                                        }
+                                    } else if (("delete".equals(evType) || "clip_delete".equals(evType))
                                             && !item.optBoolean("deleted", false)) {
                                         item.put("deleted", true);
                                     } else if ("edit".equals(evType)) {
@@ -845,6 +879,8 @@ public final class U32HubSyncClient {
                                                     app, device, prefs, new JSONArray(replayBatch));
                                             replayBatch.clear();
                                         }
+                                    } else if ("clear".equals(evType) || isClearItem(item)) {
+                                        applyInboundClear(app, device, prefs, item);
                                     } else if ("delete".equals(evType)
                                             || "clip_delete".equals(evType)) {
                                         applyInboundDelete(app, device, prefs, item);
@@ -928,6 +964,10 @@ public final class U32HubSyncClient {
         if (isSameSourceDevice(device, item.optString("source"))) {
             return null;
         }
+        if (isClearItem(item)) {
+            applyInboundClear(app, device, prefs, item);
+            return null;
+        }
         String kind = item.optString("kind", "text");
         if (item.optBoolean("deleted", false)
                 || "delete".equalsIgnoreCase(kind)
@@ -954,6 +994,27 @@ public final class U32HubSyncClient {
         return txt;
     }
 
+    static boolean applyInboundClear(
+            Context app,
+            String device,
+            SharedPreferences prefs,
+            JSONObject item) {
+        if (item == null) {
+            return false;
+        }
+        long tsMs = item.optLong("ts_ms", 0L);
+        if (tsMs > 0L) {
+            updateLastTs(prefs, tsMs);
+            if (tsMs > lastClearedServerTsMs) {
+                lastClearedServerTsMs = tsMs;
+            }
+        }
+        if (isSameSourceDevice(device, item.optString("source"))) {
+            return false;
+        }
+        return clearLocalUnpinnedGboardClips(app, tsMs) > 0;
+    }
+
     static void applyInboundDelete(
             Context app,
             String device,
@@ -967,6 +1028,9 @@ public final class U32HubSyncClient {
             updateLastTs(prefs, tsMs);
         }
         if (isSameSourceDevice(device, item.optString("source"))) {
+            return;
+        }
+        if (tsMs > 0L && tsMs <= lastClearedServerTsMs && !item.optBoolean("pinned", false)) {
             return;
         }
         String sha = item.optString("sha256", "");
@@ -1033,6 +1097,63 @@ public final class U32HubSyncClient {
             return true;
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static int clearLocalUnpinnedGboardClips(Context app, long clearTsMs) {
+        if (app == null) {
+            return 0;
+        }
+        try {
+            Uri collectionUri = GboardClipboardSnapshotReconciler.clipboardCollectionUri(app);
+            List<Long> matchingIds = new ArrayList<>();
+            try (Cursor cursor = app.getContentResolver().query(
+                    collectionUri,
+                    new String[]{"_id", "text", "item_type", "timestamp"},
+                    null,
+                    null,
+                    null)) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex("_id");
+                    int textCol = cursor.getColumnIndex("text");
+                    int itemTypeCol = cursor.getColumnIndex("item_type");
+                    int tsCol = cursor.getColumnIndex("timestamp");
+                    if (idCol >= 0) {
+                        while (cursor.moveToNext()) {
+                            int itemType = (itemTypeCol >= 0 && !cursor.isNull(itemTypeCol))
+                                    ? cursor.getInt(itemTypeCol)
+                                    : 0;
+                            if ((itemType & 1) != 0 || (itemType & 2) != 0) {
+                                continue;
+                            }
+                            if (clearTsMs > 0L && tsCol >= 0 && !cursor.isNull(tsCol)) {
+                                long rowTs = cursor.getLong(tsCol);
+                                if (rowTs > clearTsMs) {
+                                    continue;
+                                }
+                            }
+                            matchingIds.add(cursor.getLong(idCol));
+                            String rowText = textCol >= 0 ? cursor.getString(textCol) : null;
+                            if (rowText != null && !rowText.isEmpty()) {
+                                markSelfSuppressedSha(sha256Hex(rowText));
+                                DEDUPE_TRACKER.remember(rowText, SystemClock.elapsedRealtime());
+                            }
+                        }
+                    }
+                }
+            }
+            int deleted = 0;
+            for (Long id : matchingIds) {
+                deleted += app.getContentResolver().delete(
+                        ContentUris.withAppendedId(collectionUri, id), null, null);
+            }
+            if (deleted > 0) {
+                GboardClipboardSnapshotReconciler.applyDeletesFromHook(matchingIds);
+                notifyLocalClipboardUiRefresh();
+            }
+            return deleted;
+        } catch (Throwable ignored) {
+            return 0;
         }
     }
 
@@ -1290,6 +1411,7 @@ public final class U32HubSyncClient {
     static void clearForTests() {
         stopSse();
         lastKnownServerTsMs = 0L;
+        lastClearedServerTsMs = 0L;
         SELF_SUPPRESSED_SHAS.clear();
         ECHO_SUPPRESSOR.clearWebApplied();
         DEDUPE_TRACKER.clear();
