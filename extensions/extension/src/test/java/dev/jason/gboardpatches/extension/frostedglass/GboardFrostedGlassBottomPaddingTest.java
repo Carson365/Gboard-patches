@@ -37,7 +37,7 @@ public final class GboardFrostedGlassBottomPaddingTest {
 
     @Test public void stockInsetRewriteIsRescaledWithoutRatchetingStockDown() throws Exception {
         try (Fixture f = new Fixture()) {
-            f.stateNavPaddingPercent(40);
+            f.setNavPaddingPercent(40);
             f.applyPadding();
             assertEquals(40, f.input.getPaddingBottom());
             assertEquals(100, f.stockBottom());
@@ -61,7 +61,7 @@ public final class GboardFrostedGlassBottomPaddingTest {
 
     @Test public void layoutListenerCorrectsStockRewriteBeforeTrailingFrame() throws Exception {
         try (Fixture f = new Fixture()) {
-            f.stateNavPaddingPercent(50);
+            f.setNavPaddingPercent(50);
             f.applyPadding();
             assertEquals(50, f.input.getPaddingBottom());
             assertTrue(f.hasPaddingListener());
