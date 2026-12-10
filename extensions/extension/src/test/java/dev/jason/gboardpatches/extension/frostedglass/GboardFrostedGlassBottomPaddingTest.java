@@ -318,6 +318,53 @@ public final class GboardFrostedGlassBottomPaddingTest {
         }
     }
 
+    @Test public void wrapContentAttrsDriftReassertsLockedWindowHeight() throws Exception {
+        // API 14+ Type.ime() is the window frame. Configure WRAP_CONTENT must not stick.
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(940, f.lockedImeHeight());
+            assertEquals(940, f.windowHeight());
+
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            assertEquals(WindowManager.LayoutParams.WRAP_CONTENT, f.windowHeight());
+
+            f.reassertIfAttrsDrifted();
+            assertEquals("Attrs drift must restore the locked pixel height",
+                    940, f.windowHeight());
+            assertEquals(940, f.lockedAppImeCoverage());
+            ViewGroup.LayoutParams inputLp = f.input.getLayoutParams();
+            assertTrue("InputView must not be height-pinned to the lock",
+                    inputLp == null || inputLp.height != 940);
+        }
+    }
+
+    @Test public void clampInsetsRepairsWrapContentAttrsWithoutRaisingCoverage() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(940, f.lockedAppImeCoverage());
+
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            f.setDecorHeight(1000);
+            InputMethodService.Insets insets = new InputMethodService.Insets();
+            insets.contentTopInsets = 0;
+            insets.visibleTopInsets = 0;
+            f.clampInsets(insets);
+
+            assertEquals(940, f.windowHeight());
+            assertEquals(60, insets.contentTopInsets);
+            assertEquals(60, insets.visibleTopInsets);
+            assertEquals(940, 1000 - insets.contentTopInsets);
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final ActivityController<Activity> controller =
                 Robolectric.buildActivity(Activity.class).setup().visible();
@@ -362,6 +409,12 @@ public final class GboardFrostedGlassBottomPaddingTest {
             invoke("clampInsetsForState",
                     new Class<?>[]{Window.class, stateClass, InputMethodService.Insets.class},
                     window, state, insets);
+        }
+
+        void reassertIfAttrsDrifted() throws Exception {
+            invoke("reassertLockedImeHeightIfAttrsDrifted",
+                    new Class<?>[]{Window.class, stateClass},
+                    window, state);
         }
 
         void installPreDraw() throws Exception {
