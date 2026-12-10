@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.widget.FrameLayout;
 import com.google.android.libraries.inputmethod.inputview.InputView;
@@ -19,7 +20,6 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.ConscryptMode;
-import org.robolectric.shadows.ShadowLooper;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 33, manifest = Config.NONE)
@@ -41,55 +41,74 @@ public final class GboardFrostedGlassBottomPaddingTest {
             f.applyPadding();
             assertEquals(40, f.input.getPaddingBottom());
             assertEquals(100, f.stockBottom());
+            assertTrue(f.paddingRelayoutPending());
 
             // Gboard re-applies the stock nav inset on composition/candidate layout (Gemini clear).
+            f.clearPaddingRelayoutPending();
             f.input.setPadding(0, 0, 0, 100);
             f.applyPadding();
             assertEquals("Must correct stock rewrite to the scaled target in the same apply",
                     40, f.input.getPaddingBottom());
             assertEquals("Stock baseline must stay at Gboard's inset, not the scaled value",
                     100, f.stockBottom());
+            assertTrue("Pre-draw must cancel once so layout adopts scaled inset before draw",
+                    f.paddingRelayoutPending());
 
             // A desynced read of our own scaled padding must not become the new stock.
+            f.clearPaddingRelayoutPending();
             f.setLastAppliedBottom(999);
             f.input.setPadding(0, 0, 0, 40);
             f.applyPadding();
             assertEquals(40, f.input.getPaddingBottom());
             assertEquals(100, f.stockBottom());
+            assertFalse("Already at scaled target — no extra relayout fight",
+                    f.paddingRelayoutPending());
         }
     }
 
-    @Test public void layoutListenerCorrectsStockRewriteBeforeTrailingFrame() throws Exception {
+    @Test public void preDrawCancelsOnceAfterStockRewriteThenDrawsScaled() throws Exception {
         try (Fixture f = new Fixture()) {
             f.setNavPaddingPercent(50);
+            f.installPreDraw();
             f.applyPadding();
             assertEquals(50, f.input.getPaddingBottom());
-            assertTrue(f.hasPaddingListener());
+            assertTrue(f.paddingRelayoutPending());
 
-            // Simulate Gboard's inset rewrite during a candidate-collapse layout pass.
+            // First pre-draw after a correction cancels so measure/layout see scaled padding.
+            assertFalse("Cancel draw once after padding correction", f.firePreDraw());
+            assertFalse(f.paddingRelayoutPending());
+            assertEquals(1, f.paddingRelayoutDepth());
+
+            // Simulate Gboard's candidate-collapse stock rewrite after configure settled.
             f.input.setPadding(0, 0, 0, 100);
-            f.input.layout(0, 0, 1000, 1050);
-            assertEquals("Layout listener must rescale before the next decor pre-draw",
-                    50, f.input.getPaddingBottom());
-
-            ShadowLooper.idleMainLooper();
+            f.applyPadding();
+            assertEquals(50, f.input.getPaddingBottom());
+            assertTrue(f.paddingRelayoutPending());
+            assertFalse(f.firePreDraw());
             assertEquals(50, f.input.getPaddingBottom());
             assertEquals(100, f.stockBottom());
+
+            // Stable scaled padding must not keep cancelling (that prolonged the glitch).
+            assertTrue("Second pre-draw proceeds once padding is stable", f.firePreDraw());
+            assertEquals(0, f.paddingRelayoutDepth());
+            assertFalse(f.paddingRelayoutPending());
+            assertFalse("Must not install mid-layout InputView listeners", f.hasPaddingListenerFields());
         }
     }
 
-    @Test public void fullPaddingRestoresStockAndDropsListener() throws Exception {
+    @Test public void fullPaddingRestoresStockWithoutListenerFight() throws Exception {
         try (Fixture f = new Fixture()) {
             f.setNavPaddingPercent(30);
             f.applyPadding();
             assertEquals(30, f.input.getPaddingBottom());
-            assertTrue(f.hasPaddingListener());
+            assertTrue(f.paddingRelayoutPending());
 
             f.setNavPaddingPercent(100);
             f.applyPadding();
             assertEquals(100, f.input.getPaddingBottom());
-            assertFalse(f.hasPaddingListener());
             assertTrue(f.paddingSnapshots().isEmpty());
+            assertTrue("Restoring stock also requests one clean relayout", f.paddingRelayoutPending());
+            assertFalse(f.hasPaddingListenerFields());
         }
     }
 
@@ -124,28 +143,62 @@ public final class GboardFrostedGlassBottomPaddingTest {
 
         void applyPadding() throws Exception {
             invoke("applyInputBottomPadding",
-                    new Class<?>[]{Window.class, View.class, stateClass},
-                    window, root, state);
+                    new Class<?>[]{View.class, stateClass},
+                    root, state);
+        }
+
+        void installPreDraw() throws Exception {
+            invoke("installPreDrawObserver",
+                    new Class<?>[]{Window.class, android.content.Context.class, View.class, stateClass},
+                    window, controller.get(), window.getDecorView(), state);
+        }
+
+        boolean firePreDraw() throws Exception {
+            Field field = stateClass.getDeclaredField("preDrawObserver");
+            field.setAccessible(true);
+            ViewTreeObserver.OnPreDrawListener listener =
+                    (ViewTreeObserver.OnPreDrawListener) field.get(state);
+            return listener.onPreDraw();
         }
 
         int stockBottom() throws Exception {
-            InputPaddingSnapshotAccess access = snapshot();
-            return access.stockBottom;
+            return snapshot().stockBottom;
         }
 
         void setLastAppliedBottom(int value) throws Exception {
-            InputPaddingSnapshotAccess access = snapshot();
-            Field field = access.snap.getClass().getDeclaredField("lastAppliedBottom");
+            Field field = snapshot().snap.getClass().getDeclaredField("lastAppliedBottom");
             field.setAccessible(true);
-            field.setInt(access.snap, value);
+            field.setInt(snapshot().snap, value);
         }
 
-        boolean hasPaddingListener() throws Exception {
-            Field watch = stateClass.getDeclaredField("inputPaddingWatch");
-            watch.setAccessible(true);
-            Field listener = stateClass.getDeclaredField("inputPaddingListener");
-            listener.setAccessible(true);
-            return watch.get(state) == input && listener.get(state) != null;
+        boolean paddingRelayoutPending() throws Exception {
+            Field field = stateClass.getDeclaredField("paddingRelayoutPending");
+            field.setAccessible(true);
+            return field.getBoolean(state);
+        }
+
+        void clearPaddingRelayoutPending() throws Exception {
+            Field field = stateClass.getDeclaredField("paddingRelayoutPending");
+            field.setAccessible(true);
+            field.setBoolean(state, false);
+            Field depth = stateClass.getDeclaredField("paddingRelayoutDepth");
+            depth.setAccessible(true);
+            depth.setInt(state, 0);
+        }
+
+        int paddingRelayoutDepth() throws Exception {
+            Field field = stateClass.getDeclaredField("paddingRelayoutDepth");
+            field.setAccessible(true);
+            return field.getInt(state);
+        }
+
+        boolean hasPaddingListenerFields() throws Exception {
+            try {
+                stateClass.getDeclaredField("inputPaddingListener");
+                return true;
+            } catch (NoSuchFieldException absent) {
+                return false;
+            }
         }
 
         @SuppressWarnings("unchecked")
