@@ -82,6 +82,11 @@ public final class GboardFrostedGlassRuntime {
     private static final int OPAQUE = 255;
     private static final Map<Window, State> STATES = new WeakHashMap<>();
     private static final Map<Window, Boolean> CONFIGURED_EXCLUSIONS = new WeakHashMap<>();
+    // Fallback when setPadding runs before a Window State exists (early inflate).
+    private static final Map<View, InputPaddingSnapshot> PADDING_WRITE_SNAPSHOTS =
+            new WeakHashMap<>();
+    // InputView → IME Window once apply/filter has resolved it (Robolectric / early inflate).
+    private static final Map<View, Window> PADDING_VIEWS = new WeakHashMap<>();
     private static final AtomicBoolean HIDDEN_API_READY = new AtomicBoolean();
     private static volatile WeakReference<InputMethodService> activeService =
             new WeakReference<>(null);
@@ -2098,6 +2103,124 @@ public final class GboardFrostedGlassRuntime {
     }
 
     /**
+     * Called from the InputView {@code setPadding}/{@code setPaddingRelative} override before
+     * {@code super}. Rewrites stock bottom padding to the scaled value so measure/layout never
+     * observe the tall interim that flashes {@code Type.ime()} to Gemini on API 14+.
+     * Visible for tests.
+     */
+    public static int filterInputViewBottomPadding(Object viewObj, int bottom) {
+        if (!(viewObj instanceof View view) || bottom < 0) {
+            return bottom;
+        }
+        int percent = navPaddingPercentFor(view);
+        if (percent >= 100) {
+            return bottom;
+        }
+        InputPaddingSnapshot snap = paddingWriteSnapshot(view, bottom);
+        int expectedScaled = scaleNavPaddingBottom(snap.stockBottom, percent);
+        if (bottom != snap.lastAppliedBottom) {
+            // External write. Ignore a desynced read of our own scaled value so stock cannot
+            // ratchet downward across candidate/composition layouts.
+            if (bottom != expectedScaled) {
+                snap.stockBottom = bottom;
+                expectedScaled = scaleNavPaddingBottom(snap.stockBottom, percent);
+            }
+        }
+        snap.lastAppliedBottom = expectedScaled;
+        syncPaddingSnapshotIntoState(view, snap);
+        return expectedScaled;
+    }
+
+    private static int navPaddingPercentFor(View view) {
+        Window window = resolvePaddingWindow(view);
+        if (window != null) {
+            State state;
+            synchronized (STATES) {
+                state = STATES.get(window);
+            }
+            if (state != null) {
+                return state.navPaddingPercent;
+            }
+        }
+        try {
+            return GboardFrostedGlassSettingsRuntime.navPaddingPercent();
+        } catch (Throwable ignored) {
+            return GboardFrostedGlassSettings.DEFAULT_NAV_PADDING_PERCENT;
+        }
+    }
+
+    private static InputPaddingSnapshot paddingWriteSnapshot(View view, int incomingBottom) {
+        Window window = resolvePaddingWindow(view);
+        if (window != null) {
+            PADDING_VIEWS.put(view, window);
+            State state;
+            synchronized (STATES) {
+                state = STATES.get(window);
+            }
+            if (state != null) {
+                InputPaddingSnapshot existing = state.originalInputPaddings.get(view);
+                if (existing != null) {
+                    PADDING_WRITE_SNAPSHOTS.put(view, existing);
+                    return existing;
+                }
+                InputPaddingSnapshot created =
+                        new InputPaddingSnapshot(Math.max(0, incomingBottom));
+                state.originalInputPaddings.put(view, created);
+                PADDING_WRITE_SNAPSHOTS.put(view, created);
+                return created;
+            }
+        }
+        InputPaddingSnapshot fallback = PADDING_WRITE_SNAPSHOTS.get(view);
+        if (fallback != null) {
+            return fallback;
+        }
+        fallback = new InputPaddingSnapshot(Math.max(0, incomingBottom));
+        PADDING_WRITE_SNAPSHOTS.put(view, fallback);
+        return fallback;
+    }
+
+    private static void syncPaddingSnapshotIntoState(View view, InputPaddingSnapshot snap) {
+        Window window = resolvePaddingWindow(view);
+        if (window == null) return;
+        PADDING_VIEWS.put(view, window);
+        State state;
+        synchronized (STATES) {
+            state = STATES.get(window);
+        }
+        if (state == null) return;
+        state.originalInputPaddings.put(view, snap);
+    }
+
+    private static Window resolvePaddingWindow(View view) {
+        if (view == null) return null;
+        Window mapped = PADDING_VIEWS.get(view);
+        if (mapped != null) return mapped;
+        return windowFromView(view);
+    }
+
+    private static Window windowFromView(View view) {
+        if (view == null) return null;
+        try {
+            Context context = view.getContext();
+            while (context instanceof ContextWrapper wrapper) {
+                if (context instanceof InputMethodService service) {
+                    return windowOf(service);
+                }
+                Context base = wrapper.getBaseContext();
+                if (base == context) break;
+                context = base;
+            }
+            InputMethodService active = activeService.get();
+            if (active != null) {
+                return windowOf(active);
+            }
+        } catch (Throwable ignored) {
+            // Best-effort window resolution for the padding filter.
+        }
+        return null;
+    }
+
+    /**
      * Height change implied by moving InputView bottom padding from {@code fromBottom} to
      * {@code toBottom} under WRAP_CONTENT. Visible for tests.
      */
@@ -2183,6 +2306,9 @@ public final class GboardFrostedGlassRuntime {
      * decor pre-draw can cancel once and relayout before draw (no stock-padding flash).
      */
     private static boolean applyInputBottomPaddingTo(Window window, View inputView, State state) {
+        if (window != null) {
+            PADDING_VIEWS.put(inputView, window);
+        }
         int curBottom = inputView.getPaddingBottom();
         InputPaddingSnapshot snap = state.originalInputPaddings.get(inputView);
         if (snap == null) {
