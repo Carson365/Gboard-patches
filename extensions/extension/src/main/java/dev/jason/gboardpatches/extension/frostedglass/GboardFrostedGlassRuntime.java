@@ -402,9 +402,12 @@ public final class GboardFrostedGlassRuntime {
                 if (!isCurrent(window, state) || state.hiding || !isUserUnlocked(context)) {
                     return;
                 }
-                // Do NOT setLayout() here. Mid-layout window reassert fought Gboard's
-                // WRAP_CONTENT configure and caused height oscillation / eventual disappear
-                // on u32.18. App-facing stability is the sticky inset clamp instead.
+                // Android 14+ reports Type.ime() from the IME window frame, not
+                // contentTopInsets. If WRAP_CONTENT leaked past configure reassert, put the
+                // locked pixel height back — but ONLY when LayoutParams.height is wrong.
+                // u32.18 keyed off decorHeight > coverage and fought WRAP_CONTENT every
+                // layout (oscillation / disappear). Attrs mismatch is a one-shot repair.
+                reassertLockedImeHeightIfAttrsDrifted(window, state);
                 long generation = ++state.layoutGeneration;
                 // Any view added or shown is laid out before it can draw, so this is the
                 // structure signal. The pre-draw of this same traversal applies the result.
@@ -2141,6 +2144,10 @@ public final class GboardFrostedGlassRuntime {
                 ? state.lockedAppImeCoverage
                 : state.lockedImeHeight;
         if (coverage < MIN_LOCKABLE_IME_HEIGHT_PX) return;
+        // API 14+ Type.ime() ignores contentTopInsets and uses the window frame. If WRAP_CONTENT
+        // leaked, repair attrs now so the next relayout publishes the locked frame. Still clamp
+        // insets for API 13 (source frame inset by given content insets) and soft-input paths.
+        reassertLockedImeHeightIfAttrsDrifted(window, state);
         View decor = window.getDecorView();
         int decorHeight = decor != null ? decor.getHeight() : 0;
         if (decorHeight <= 0) {
@@ -2153,10 +2160,12 @@ public final class GboardFrostedGlassRuntime {
             decorHeight = coverage;
         }
         if (decorHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
-        out.contentTopInsets = clampedContentTopInsets(
-                decorHeight, coverage, out.contentTopInsets);
-        out.visibleTopInsets = clampedContentTopInsets(
-                decorHeight, coverage, out.visibleTopInsets);
+        // Force the exact locked coverage (not only a floor). A stock-padding interim can
+        // briefly report contentTopInsets=0 inside a tall frame; max(reported, minTop) still
+        // yields the lock, and exact assignment keeps content/visible tops consistent.
+        int lockedTop = clampedContentTopInsets(decorHeight, coverage, 0);
+        out.contentTopInsets = Math.max(out.contentTopInsets, lockedTop);
+        out.visibleTopInsets = Math.max(out.visibleTopInsets, lockedTop);
     }
 
     private static void applyInputBottomPadding(Window window, View root, State state) {
@@ -2194,6 +2203,12 @@ public final class GboardFrostedGlassRuntime {
             int measuredHeight = inputView.getHeight();
             boolean alreadyLocked = state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
                     || state.lockedAppImeCoverage >= MIN_LOCKABLE_IME_HEIGHT_PX;
+            // Hold the locked window height BEFORE setPadding requestLayout so a stock rewrite
+            // cannot schedule a WRAP_CONTENT-sized relayout ahead of our lock (API 14+ Type.ime
+            // is the window frame). Still never pin InputView height.
+            if (alreadyLocked) {
+                reassertLockedImeHeight(window, state);
+            }
             // Initial lock may record content from the pre-scale measure. Once locked, a
             // stock rewrite + stale measure must NOT be treated as content shrink (u32.18
             // ratchet → keyboard disappears) — pass -1 so sync only reasserts.
@@ -2242,6 +2257,27 @@ public final class GboardFrostedGlassRuntime {
         lockImeHeight(window, state, targetHeight);
     }
 
+    /**
+     * Reassert only when {@link WindowManager.LayoutParams#height} drifted from the lock
+     * (typically WRAP_CONTENT after {@code onConfigureWindow}). Visible for tests.
+     */
+    static void reassertLockedImeHeightIfAttrsDrifted(Window window, State state) {
+        if (window == null || state == null || state.navPaddingPercent >= 100) {
+            return;
+        }
+        int height = state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
+                ? state.lockedImeHeight
+                : state.lockedAppImeCoverage;
+        if (height < MIN_LOCKABLE_IME_HEIGHT_PX) return;
+        try {
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            if (attrs != null && attrs.height == height) return;
+        } catch (Throwable ignored) {
+            return;
+        }
+        reassertLockedImeHeight(window, state);
+    }
+
     private static void reassertLockedImeHeight(Window window, State state) {
         if (window == null || state == null || state.navPaddingPercent >= 100) {
             return;
@@ -2256,12 +2292,42 @@ public final class GboardFrostedGlassRuntime {
         if (state.lockedAppImeCoverage < MIN_LOCKABLE_IME_HEIGHT_PX) {
             state.lockedAppImeCoverage = height;
         }
+        applyLockedWindowHeight(window, height);
+    }
+
+    /**
+     * Writes the locked pixel height into window attrs. Prefers {@link WindowManager#updateViewLayout}
+     * when the decor is attached so WRAP_CONTENT cannot win a coalesced relayout. Never touches
+     * InputView LayoutParams.
+     */
+    private static void applyLockedWindowHeight(Window window, int heightPx) {
+        if (window == null || heightPx < MIN_LOCKABLE_IME_HEIGHT_PX) return;
         try {
             WindowManager.LayoutParams attrs = window.getAttributes();
-            if (attrs != null && attrs.height == height) return;
-            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, height);
+            if (attrs == null) {
+                window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, heightPx);
+                return;
+            }
+            if (attrs.height == heightPx && attrs.width == WindowManager.LayoutParams.MATCH_PARENT) {
+                return;
+            }
+            attrs.width = WindowManager.LayoutParams.MATCH_PARENT;
+            attrs.height = heightPx;
+            View decor = window.getDecorView();
+            if (decor != null && decor.isAttachedToWindow()) {
+                WindowManager wm = window.getWindowManager();
+                if (wm != null) {
+                    wm.updateViewLayout(decor, attrs);
+                    return;
+                }
+            }
+            window.setAttributes(attrs);
         } catch (Throwable ignored) {
-            // Window attribute failures must not escape show/configure/draw.
+            try {
+                window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, heightPx);
+            } catch (Throwable ignored2) {
+                // Keep lockedImeHeight + lockedAppImeCoverage for inset clamp / later reassert.
+            }
         }
     }
 
@@ -2275,11 +2341,7 @@ public final class GboardFrostedGlassRuntime {
                 || heightPx > state.lockedAppImeCoverage) {
             state.lockedAppImeCoverage = heightPx;
         }
-        try {
-            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, heightPx);
-        } catch (Throwable ignored) {
-            // Keep lockedImeHeight + lockedAppImeCoverage for inset clamp / later reassert.
-        }
+        applyLockedWindowHeight(window, heightPx);
     }
 
     private static void unlockImeHeight(Window window, State state) {
