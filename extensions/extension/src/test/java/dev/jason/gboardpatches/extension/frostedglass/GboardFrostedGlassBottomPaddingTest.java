@@ -345,7 +345,12 @@ public final class GboardFrostedGlassBottomPaddingTest {
             settled.setBoolean(f.state, true);
             assertTrue(f.firePreDraw());
             assertEquals(shorterContent, f.lockedContentHeight());
-            assertTrue(f.lockedImeHeight() >= 120);
+            assertEquals("Settled content shrink must move the lock in place",
+                    shorterContent + 40, f.lockedImeHeight());
+            assertEquals(shorterContent + 40, f.lockedAppImeCoverage());
+            // Reassert publishes the new lock onto the window LP (Robolectric may lag
+            // mid-listener setLayout from reconcile alone).
+            f.applyPadding();
             assertEquals(f.lockedImeHeight(), f.windowHeight());
             assertFalse(f.windowHeight() == WindowManager.LayoutParams.WRAP_CONTENT);
         }
