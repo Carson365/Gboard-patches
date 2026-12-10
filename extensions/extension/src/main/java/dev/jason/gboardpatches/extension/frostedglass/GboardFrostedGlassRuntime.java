@@ -402,15 +402,9 @@ public final class GboardFrostedGlassRuntime {
                 if (!isCurrent(window, state) || state.hiding || !isUserUnlocked(context)) {
                     return;
                 }
-                // Layout runs before onComputeInsets. If WRAP_CONTENT grew the decor past the
-                // sticky app coverage, re-assert the window height immediately so the WM frame
-                // (and inset consumers) never see a stock-tall IME for this traversal.
-                int newHeight = bottom - top;
-                if (state.navPaddingPercent < 100
-                        && state.lockedAppImeCoverage >= MIN_LOCKABLE_IME_HEIGHT_PX
-                        && newHeight > state.lockedAppImeCoverage) {
-                    reassertLockedImeHeight(window, state);
-                }
+                // Do NOT setLayout() here. Mid-layout window reassert fought Gboard's
+                // WRAP_CONTENT configure and caused height oscillation / eventual disappear
+                // on u32.18. App-facing stability is the sticky inset clamp instead.
                 long generation = ++state.layoutGeneration;
                 // Any view added or shown is laid out before it can draw, so this is the
                 // structure signal. The pre-draw of this same traversal applies the result.
@@ -2197,10 +2191,9 @@ public final class GboardFrostedGlassRuntime {
         snap.lastAppliedBottom = targetBottom;
         if (curBottom != targetBottom) {
             int paddingDelta = imeHeightDeltaForPadding(curBottom, targetBottom);
-            int measuredHeight = inputView.getHeight();
-            int contentNow = measuredHeight > 0
-                    ? Math.max(0, measuredHeight - inputView.getPaddingTop() - curBottom)
-                    : -1;
+            // During a padding rewrite, measuredHeight still reflects the old padding for a
+            // frame. Treating (height - stockBottom) as "content" falsely shrinks the lock
+            // (u32.18 ratchet → keyboard disappears). Never pass content deltas here.
             inputView.setPadding(
                     inputView.getPaddingLeft(),
                     inputView.getPaddingTop(),
@@ -2209,7 +2202,7 @@ public final class GboardFrostedGlassRuntime {
             state.structureDirty = true;
             // Only lock the window after a real measure. Pinning InputView / locking from
             // height==0 crushed the IME to padding-sized pixels (keyboard "gone" on u32.16).
-            syncImeHeightWithPaddingDelta(window, state, paddingDelta, contentNow);
+            syncImeHeightWithPaddingDelta(window, state, paddingDelta, /*contentNow=*/-1);
             state.paddingRelayoutPending = true;
             return true;
         }
@@ -2220,22 +2213,17 @@ public final class GboardFrostedGlassRuntime {
     /**
      * When bottom padding changes under an unlocked WRAP_CONTENT window, move the window
      * height by the same delta and lock it — but only once we have a plausible measured
-     * frame. When already locked, re-assert (never WRAP_CONTENT-unlock).
+     * frame. When already locked, re-assert (never WRAP_CONTENT-unlock). Padding-rewrite
+     * callers must pass {@code contentNow = -1} so a stale measure cannot ratchet the lock.
      */
     private static void syncImeHeightWithPaddingDelta(Window window, State state,
             int paddingDelta, int contentNow) {
         if (window == null) return;
-        if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX) {
-            if (contentNow >= 0 && state.lockedContentHeight >= 0
-                    && contentNow != state.lockedContentHeight) {
-                int delta = contentNow - state.lockedContentHeight;
-                state.lockedContentHeight = contentNow;
-                lockImeHeight(window, state,
-                        Math.max(MIN_LOCKABLE_IME_HEIGHT_PX, state.lockedImeHeight + delta));
-            } else {
-                if (contentNow >= 0) state.lockedContentHeight = contentNow;
-                reassertLockedImeHeight(window, state);
-            }
+        if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
+                || state.lockedAppImeCoverage >= MIN_LOCKABLE_IME_HEIGHT_PX) {
+            // Already locked: only reassert. Content resizes are handled in reconcile after
+            // layout settles — not during padding apply.
+            reassertLockedImeHeight(window, state);
             return;
         }
         if (paddingDelta == 0) return;
@@ -2275,8 +2263,12 @@ public final class GboardFrostedGlassRuntime {
         if (window == null || state == null || heightPx < MIN_LOCKABLE_IME_HEIGHT_PX) return;
         if (state.lockedImeHeight != heightPx) state.imeLayoutSettled = false;
         state.lockedImeHeight = heightPx;
-        // Sticky app coverage must survive a failed setLayout — insets are clamped to this.
-        state.lockedAppImeCoverage = heightPx;
+        // Sticky coverage may grow freely; shrinking is only allowed through unlock or a
+        // settled reconcile (callers that need shrink set coverage explicitly there).
+        if (state.lockedAppImeCoverage < MIN_LOCKABLE_IME_HEIGHT_PX
+                || heightPx > state.lockedAppImeCoverage) {
+            state.lockedAppImeCoverage = heightPx;
+        }
         try {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, heightPx);
         } catch (Throwable ignored) {
@@ -2343,11 +2335,16 @@ public final class GboardFrostedGlassRuntime {
             }
             int contentHeight = Math.max(0,
                     measured - inputView.getPaddingTop() - inputView.getPaddingBottom());
-            if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight) {
+            if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight
+                    && state.imeLayoutSettled) {
                 int delta = contentHeight - state.lockedContentHeight;
                 state.lockedContentHeight = contentHeight;
-                lockImeHeight(window, state,
-                        Math.max(MIN_LOCKABLE_IME_HEIGHT_PX, state.lockedImeHeight + delta));
+                int newHeight = Math.max(MIN_LOCKABLE_IME_HEIGHT_PX,
+                        state.lockedImeHeight + delta);
+                lockImeHeight(window, state, newHeight);
+                // Settled content shrink must move sticky coverage too (lockImeHeight alone
+                // will not shrink it — that guard stops the u32.18 padding ratchet).
+                state.lockedAppImeCoverage = newHeight;
                 return;
             }
             state.lockedContentHeight = contentHeight;

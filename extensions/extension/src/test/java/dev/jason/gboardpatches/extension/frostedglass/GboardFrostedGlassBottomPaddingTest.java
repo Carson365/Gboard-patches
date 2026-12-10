@@ -293,6 +293,31 @@ public final class GboardFrostedGlassBottomPaddingTest {
         }
     }
 
+    @Test public void stockPaddingRewriteDoesNotRatchetLockDownward() throws Exception {
+        // u32.18: stock rewrite with a stale measured height treated (h - stockPad) as
+        // content and shrank the lock until the keyboard disappeared.
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(940, f.lockedImeHeight());
+            assertEquals(940, f.lockedAppImeCoverage());
+
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            // Stock rewrite while measured height is still the scaled frame.
+            f.input.setPadding(0, 0, 0, 100);
+            f.input.layout(0, 0, 1000, 940);
+            f.setDecorHeight(940);
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals("Padding rewrite must not ratchet the window lock down",
+                    940, f.lockedImeHeight());
+            assertEquals(940, f.lockedAppImeCoverage());
+        }
+    }
+
     @Test public void contentResizeUpdatesWindowLockWithoutWrapContentUnlock() throws Exception {
         try (Fixture f = new Fixture()) {
             f.setDecorHeight(1000);
@@ -308,11 +333,14 @@ public final class GboardFrostedGlassBottomPaddingTest {
 
             f.clearPaddingRelayoutPending();
             int shorterContent = content - 80;
-            f.input.setPadding(0, 0, 0, 100);
-            f.input.layout(0, 0, 1000, shorterContent + 100);
-            f.setDecorHeight(shorterContent + 100);
-            f.applyPadding();
-            assertEquals(40, f.input.getPaddingBottom());
+            // Settled resize at scaled padding (not a stock-padding rewrite).
+            f.input.setPadding(0, 0, 0, 40);
+            f.input.layout(0, 0, 1000, shorterContent + 40);
+            f.setDecorHeight(shorterContent + 40);
+            Field settled = f.stateClass.getDeclaredField("imeLayoutSettled");
+            settled.setAccessible(true);
+            settled.setBoolean(f.state, true);
+            assertTrue(f.firePreDraw());
             assertEquals(shorterContent, f.lockedContentHeight());
             assertTrue(f.lockedImeHeight() >= 120);
             assertEquals(f.lockedImeHeight(), f.windowHeight());
