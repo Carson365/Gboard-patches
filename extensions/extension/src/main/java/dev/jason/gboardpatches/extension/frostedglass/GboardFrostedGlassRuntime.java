@@ -281,7 +281,8 @@ public final class GboardFrostedGlassRuntime {
             }
         }
         state.observedContainers.clear();
-        cleanupStep(() -> removeInputPaddingListener(state));
+        state.paddingRelayoutPending = false;
+        state.paddingRelayoutDepth = 0;
         state.preDrawTree = null;
         state.preDrawObserver = null;
         state.decorLayoutObserverInstalled = false;
@@ -440,6 +441,18 @@ public final class GboardFrostedGlassRuntime {
                     state.lastUiActivityAt = SystemClock.uptimeMillis();
                     state.gpuIdlePaused = false;
                     applyUnlocked(window, context, state);
+                    // Scaling InputView padding after layout would draw one frame at stock
+                    // height (the jump). Cancel this draw once so measure/layout adopt the
+                    // scaled inset before pixels — without mid-layout setPadding that fights
+                    // Gboard's configure/inset rewrite and leaves the IME stuck wrong longer.
+                    if (state.paddingRelayoutPending) {
+                        state.paddingRelayoutPending = false;
+                        if (state.paddingRelayoutDepth < 2) {
+                            state.paddingRelayoutDepth++;
+                            return false;
+                        }
+                    }
+                    state.paddingRelayoutDepth = 0;
                     if (state.blurCommitPending && isCurrent(window, state) && !state.hiding) {
                         state.blurCommitPending = false;
                         scheduleBlurCommitRedraw(window, decor, state);
@@ -498,10 +511,6 @@ public final class GboardFrostedGlassRuntime {
         state.gpuIdlePaused = false;
         installDecorLayoutObserver(window, context, decor, state);
         verifyAndApply(window, context, state);
-        // afterConfigureWindow is injected mid-method (after setLayout). Always queue one
-        // trailing padding pass so a later stock-inset write in the same configure call is
-        // rescaled before the next frame — otherwise the keyboard jumps by the shortfall.
-        scheduleTrailingPaddingForState(window, state);
     }
 
     private static void verifyAndApply(Window window, Context context, State state) {
@@ -551,7 +560,7 @@ public final class GboardFrostedGlassRuntime {
             // alive until the semantic root arrives instead of disposing this session.
             View root = resolveKeyboardRoot(decor, state);
             if (root == null || !root.isAttachedToWindow()) return;
-            applyInputBottomPadding(window, root, state);
+            applyInputBottomPadding(root, state);
             if (!state.frostedEnabled) {
                 stopGpuKeepAlive(state);
                 clearBlurEffects(window, state);
@@ -1929,10 +1938,8 @@ public final class GboardFrostedGlassRuntime {
         final Map<ViewGroup, Boolean> observedContainers = new IdentityHashMap<>();
         View.OnLayoutChangeListener containerLayoutListener;
         final Map<View, InputPaddingSnapshot> originalInputPaddings = new IdentityHashMap<>();
-        View inputPaddingWatch;
-        View.OnLayoutChangeListener inputPaddingListener;
-        Runnable trailingPaddingApply;
-        View trailingPaddingHost;
+        boolean paddingRelayoutPending;
+        int paddingRelayoutDepth;
         View gpuKeepAliveView;
         boolean gpuSurfaceReady;
         Runnable gpuKeepAliveTick;
@@ -2036,31 +2043,23 @@ public final class GboardFrostedGlassRuntime {
         return Math.round(stockBottom * (percent / 100f));
     }
 
-    private static void applyInputBottomPadding(Window window, View root, State state) {
+    private static void applyInputBottomPadding(View root, State state) {
         if (state.navPaddingPercent >= 100) {
             restoreInputPaddings(state);
             return;
         }
         View inputView = findAncestorInputView(root);
         if (inputView == null) return;
-        ensureInputPaddingListener(window, inputView, state);
-        boolean corrected = applyInputBottomPaddingTo(inputView, state);
-        // afterConfigureWindow runs mid-method (after setLayout). Gboard may rewrite the
-        // stock inset afterward; a trailing pass closes that race before the next frame.
-        if (corrected) {
-            scheduleTrailingPaddingApply(window, inputView, state);
-        }
+        applyInputBottomPaddingTo(inputView, state);
     }
 
     /**
-     * Re-scales InputView bottom padding. Returns true when an external (Gboard) padding
-     * write was corrected back to the scaled target — the case that otherwise jumps the
-     * keyboard by roughly {@code stock * (100 - percent) / 100}.
+     * Re-scales InputView bottom padding. Returns true when padding was changed so the
+     * decor pre-draw can cancel once and relayout before draw (no stock-padding flash).
      */
     private static boolean applyInputBottomPaddingTo(View inputView, State state) {
         int curBottom = inputView.getPaddingBottom();
         InputPaddingSnapshot snap = state.originalInputPaddings.get(inputView);
-        boolean externalRewrite = false;
         if (snap == null) {
             snap = new InputPaddingSnapshot(curBottom);
             state.originalInputPaddings.put(inputView, snap);
@@ -2070,7 +2069,6 @@ public final class GboardFrostedGlassRuntime {
             // stockBottom cannot ratchet downward across candidate/composition layouts.
             if (curBottom != expectedScaled) {
                 snap.stockBottom = curBottom;
-                externalRewrite = true;
             }
         }
         int targetBottom = scaleNavPaddingBottom(snap.stockBottom, state.navPaddingPercent);
@@ -2083,107 +2081,40 @@ public final class GboardFrostedGlassRuntime {
                     targetBottom);
             // Nav-strip overlays and target discovery key off InputView padding geometry.
             state.structureDirty = true;
+            // Ask the next pre-draw to cancel so layout adopts the scaled inset before draw.
+            state.paddingRelayoutPending = true;
             return true;
         }
-        return externalRewrite;
-    }
-
-    private static void ensureInputPaddingListener(Window window, View inputView, State state) {
-        if (state.inputPaddingWatch == inputView && state.inputPaddingListener != null) {
-            return;
-        }
-        removeInputPaddingListener(state);
-        View.OnLayoutChangeListener listener = (view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            try {
-                if (!isCurrent(window, state) || state.hiding || state.navPaddingPercent >= 100) {
-                    return;
-                }
-                // Same-traversal correction: candidate/composition layouts often re-apply the
-                // stock inset during layout; waiting for the next decor pre-draw leaves one
-                // frame at full padding (the visible jump).
-                if (applyInputBottomPaddingTo(view, state)) {
-                    scheduleTrailingPaddingApply(window, view, state);
-                }
-            } catch (Throwable ignored) {
-                // Layout listeners must stay fail-closed.
-            }
-        };
-        inputView.addOnLayoutChangeListener(listener);
-        state.inputPaddingWatch = inputView;
-        state.inputPaddingListener = listener;
-    }
-
-    private static void removeInputPaddingListener(State state) {
-        View watch = state.inputPaddingWatch;
-        View.OnLayoutChangeListener listener = state.inputPaddingListener;
-        state.inputPaddingWatch = null;
-        state.inputPaddingListener = null;
-        if (watch != null && listener != null) {
-            cleanupStep(() -> watch.removeOnLayoutChangeListener(listener));
-        }
-        cancelTrailingPaddingApply(state);
-    }
-
-    private static void scheduleTrailingPaddingForState(Window window, State state) {
-        if (state.navPaddingPercent >= 100) return;
-        View host = state.inputPaddingWatch;
-        if (host != null) {
-            scheduleTrailingPaddingApply(window, host, state);
-        }
-    }
-
-    private static void scheduleTrailingPaddingApply(Window window, View host, State state) {
-        if (host == null || state.navPaddingPercent >= 100) return;
-        cancelTrailingPaddingApply(state);
-        Runnable[] slot = new Runnable[1];
-        Runnable apply = () -> cleanupStep(() -> {
-            if (state.trailingPaddingApply != slot[0]) return;
-            state.trailingPaddingApply = null;
-            state.trailingPaddingHost = null;
-            if (!isCurrent(window, state) || state.hiding || state.navPaddingPercent >= 100) {
-                return;
-            }
-            applyInputBottomPaddingTo(host, state);
-        });
-        slot[0] = apply;
-        state.trailingPaddingApply = apply;
-        state.trailingPaddingHost = host;
-        try {
-            host.post(apply);
-        } catch (Throwable ignored) {
-            state.trailingPaddingApply = null;
-            state.trailingPaddingHost = null;
-        }
-    }
-
-    private static void cancelTrailingPaddingApply(State state) {
-        Runnable pending = state.trailingPaddingApply;
-        View host = state.trailingPaddingHost;
-        state.trailingPaddingApply = null;
-        state.trailingPaddingHost = null;
-        if (pending != null && host != null) {
-            cleanupStep(() -> host.removeCallbacks(pending));
-        }
+        return false;
     }
 
     private static void restoreInputPaddings(State state) {
-        removeInputPaddingListener(state);
-        if (state.originalInputPaddings.isEmpty()) return;
+        if (state.originalInputPaddings.isEmpty()) {
+            state.paddingRelayoutPending = false;
+            state.paddingRelayoutDepth = 0;
+            return;
+        }
+        boolean restored = false;
         for (Map.Entry<View, InputPaddingSnapshot> entry : state.originalInputPaddings.entrySet()) {
             View view = entry.getKey();
             InputPaddingSnapshot snap = entry.getValue();
-            cleanupStep(() -> {
-                if (view.getPaddingBottom() != snap.stockBottom) {
-                    view.setPadding(
-                            view.getPaddingLeft(),
-                            view.getPaddingTop(),
-                            view.getPaddingRight(),
-                            snap.stockBottom);
-                }
-            });
+            if (view.getPaddingBottom() != snap.stockBottom) {
+                view.setPadding(
+                        view.getPaddingLeft(),
+                        view.getPaddingTop(),
+                        view.getPaddingRight(),
+                        snap.stockBottom);
+                restored = true;
+            }
         }
         state.originalInputPaddings.clear();
+        if (restored) {
+            state.structureDirty = true;
+            state.paddingRelayoutPending = true;
+        } else {
+            state.paddingRelayoutPending = false;
+            state.paddingRelayoutDepth = 0;
+        }
     }
 
     private static View findAncestorInputView(View root) {
