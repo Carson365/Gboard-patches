@@ -5,7 +5,9 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
+import android.inputmethodservice.InputMethodService;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
@@ -13,6 +15,8 @@ import android.widget.FrameLayout;
 import com.google.android.libraries.inputmethod.inputview.InputView;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -40,6 +44,16 @@ public final class GboardFrostedGlassBottomPaddingTest {
         assertEquals(60, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(100, 40));
         assertEquals(0, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(40, 40));
         assertEquals(-60, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(40, 100));
+    }
+
+    @Test public void clampedContentTopInsetsNeverAllowsTallerThanLockedCoverage() {
+        // decor 1000, locked 940 → apps may not see coverage above 940 (min top = 60).
+        assertEquals(60, GboardFrostedGlassRuntime.clampedContentTopInsets(1000, 940, 0));
+        assertEquals(60, GboardFrostedGlassRuntime.clampedContentTopInsets(1000, 940, 40));
+        assertEquals(80, GboardFrostedGlassRuntime.clampedContentTopInsets(1000, 940, 80));
+        assertEquals(0, GboardFrostedGlassRuntime.clampedContentTopInsets(940, 940, 0));
+        assertEquals(10, GboardFrostedGlassRuntime.clampedContentTopInsets(0, 940, 10));
+        assertEquals(10, GboardFrostedGlassRuntime.clampedContentTopInsets(1000, -1, 10));
     }
 
     @Test public void stockInsetRewriteIsRescaledWithoutRatchetingStockDown() throws Exception {
@@ -116,31 +130,42 @@ public final class GboardFrostedGlassBottomPaddingTest {
             assertTrue(f.paddingSnapshots().isEmpty());
             assertTrue("Restoring stock also requests one clean relayout", f.paddingRelayoutPending());
             assertEquals("100% must unlock any pinned IME frame", -1, f.lockedImeHeight());
+            assertEquals(-1, f.lockedInputViewHeight());
             assertFalse(f.hasPaddingListenerFields());
         }
     }
 
-    @Test public void paddingScaleLocksImeHeightInLockstepSoAppsDoNotSeeStockFlash()
+    @Test public void paddingScaleLocksImeAndInputViewHeightsSoAppsDoNotSeeStockFlash()
             throws Exception {
         try (Fixture f = new Fixture()) {
             f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
             f.setNavPaddingPercent(40);
             f.applyPadding();
             assertEquals(40, f.input.getPaddingBottom());
             assertEquals("Window height must shrink with the padding shortfall",
                     940, f.lockedImeHeight());
             assertEquals(940, f.windowHeight());
+            assertEquals("InputView frame must pin so onComputeInsets top cannot move",
+                    940, f.lockedInputViewHeight());
+            assertEquals(940, f.input.getLayoutParams().height);
 
             // Configure-style WRAP_CONTENT unlock attempt, then stock rewrite (Gemini clear).
             f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
             f.clearPaddingRelayoutPending();
             f.input.setPadding(0, 0, 0, 100);
+            // Grow InputView as WRAP_CONTENT would under stock padding — must be re-pinned.
+            f.input.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            f.input.setLayoutParams(f.input.getLayoutParams());
+            f.input.layout(0, 0, 1000, 1000);
             f.applyPadding();
             assertEquals(40, f.input.getPaddingBottom());
             assertEquals("Stock rewrite must not grow the pinned IME frame apps size against",
                     940, f.lockedImeHeight());
             assertEquals(940, f.windowHeight());
+            assertEquals(940, f.lockedInputViewHeight());
+            assertEquals(940, f.input.getLayoutParams().height);
         }
     }
 
@@ -148,6 +173,7 @@ public final class GboardFrostedGlassBottomPaddingTest {
             throws Exception {
         try (Fixture f = new Fixture()) {
             f.setDecorHeight(800);
+            f.input.layout(0, 0, 1000, 800);
             f.setNavPaddingPercent(50);
             f.applyPadding();
             assertEquals(750, f.lockedImeHeight());
@@ -159,6 +185,84 @@ public final class GboardFrostedGlassBottomPaddingTest {
             assertEquals(50, f.input.getPaddingBottom());
             assertEquals(750, f.lockedImeHeight());
             assertEquals(750, f.windowHeight());
+            assertEquals(750, f.lockedInputViewHeight());
+        }
+    }
+
+    @Test public void stockRewriteNeverExposesStockSizedInsetBetweenConfigureAndDraw()
+            throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.installPreDraw();
+            f.applyPadding();
+            assertFalse(f.firePreDraw()); // cancel once after first scale
+            assertTrue(f.firePreDraw()); // stable scaled frame
+            assertEquals(940, f.lockedImeHeight());
+
+            List<Integer> exposedCoverages = new ArrayList<>();
+            // Simulate Gboard configure WRAP_CONTENT + stock padding before our apply/draw.
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            f.input.setPadding(0, 0, 0, 100);
+            f.input.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            f.input.setLayoutParams(f.input.getLayoutParams());
+            f.input.layout(0, 0, 1000, 1000);
+            f.setDecorHeight(1000);
+
+            // Interim: before apply, a naive inset consumer would see stock coverage.
+            exposedCoverages.add(1000 - GboardFrostedGlassRuntime.clampedContentTopInsets(
+                    1000, f.lockedImeHeight(), 0));
+
+            f.applyPadding();
+            exposedCoverages.add(f.windowHeight() > 0 ? f.windowHeight() : f.lockedImeHeight());
+            exposedCoverages.add(f.input.getLayoutParams().height);
+
+            InputMethodService.Insets insets = new InputMethodService.Insets();
+            insets.contentTopInsets = 0;
+            insets.visibleTopInsets = 0;
+            // Decor still reports the tall interim height; clamp must hold coverage at 940.
+            f.setDecorHeight(1000);
+            f.clampInsets(insets);
+            exposedCoverages.add(1000 - insets.contentTopInsets);
+            exposedCoverages.add(1000 - insets.visibleTopInsets);
+
+            assertFalse(f.firePreDraw());
+            assertTrue(f.firePreDraw());
+
+            for (int coverage : exposedCoverages) {
+                assertEquals("No interim stock-sized coverage may reach apps after first lock",
+                        940, coverage);
+            }
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals(940, f.lockedImeHeight());
+            assertEquals(940, f.lockedInputViewHeight());
+        }
+    }
+
+    @Test public void contentResizeUpdatesPinsWithoutWrapContentUnlock() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.installPreDraw();
+            f.applyPadding();
+            assertFalse(f.firePreDraw());
+            assertTrue(f.firePreDraw());
+            assertEquals(940, f.lockedImeHeight());
+            int content = f.lockedContentHeight();
+            assertTrue(content > 0);
+
+            // Stable scaled padding with shorter content (candidates collapsed).
+            f.clearPaddingRelayoutPending();
+            f.input.layout(0, 0, 1000, content - 80 + 40);
+            f.setDecorHeight(content - 80 + 40);
+            assertTrue(f.firePreDraw());
+            assertTrue("Content resize must keep an IME height pin", f.lockedImeHeight() > 0);
+            assertTrue(f.lockedInputViewHeight() > 0);
+            assertEquals("Must not unlock window to WRAP_CONTENT on content resize",
+                    f.lockedImeHeight(), f.windowHeight());
         }
     }
 
@@ -200,6 +304,12 @@ public final class GboardFrostedGlassBottomPaddingTest {
             invoke("applyInputBottomPadding",
                     new Class<?>[]{Window.class, View.class, stateClass},
                     window, root, state);
+        }
+
+        void clampInsets(InputMethodService.Insets insets) throws Exception {
+            invoke("clampInsetsForState",
+                    new Class<?>[]{Window.class, stateClass, InputMethodService.Insets.class},
+                    window, state, insets);
         }
 
         void installPreDraw() throws Exception {
@@ -249,6 +359,18 @@ public final class GboardFrostedGlassBottomPaddingTest {
 
         int lockedImeHeight() throws Exception {
             Field field = stateClass.getDeclaredField("lockedImeHeight");
+            field.setAccessible(true);
+            return field.getInt(state);
+        }
+
+        int lockedInputViewHeight() throws Exception {
+            Field field = stateClass.getDeclaredField("lockedInputViewHeight");
+            field.setAccessible(true);
+            return field.getInt(state);
+        }
+
+        int lockedContentHeight() throws Exception {
+            Field field = stateClass.getDeclaredField("lockedContentHeight");
             field.setAccessible(true);
             return field.getInt(state);
         }
