@@ -2,6 +2,8 @@ package dev.jason.gboardpatches.extension.frostedglass;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -53,6 +55,45 @@ public final class GboardFrostedGlassBottomPaddingTest {
             assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 40));
             assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
             assertEquals(100, f.stockBottom());
+        }
+    }
+
+    @Test public void applyAdoptsFilterOrphanWithoutRatchetingStock() throws Exception {
+        // u32.21 bad open path: filter owned an orphan write snap (stock=100 → scaled 40),
+        // then apply created a *second* snap from getPaddingBottom()==40 and ratcheted.
+        // Good path = one shared snap; force apply to adopt the orphan.
+        try (Fixture f = new Fixture()) {
+            f.setNavPaddingPercent(40);
+            f.bindPaddingWindow();
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            assertEquals(100, f.stockBottom());
+            f.input.setPadding(0, 0, 0, 40);
+            // Detach from State only — write-snapshot map still holds the real stock baseline.
+            Object orphan = f.paddingSnapshots().remove(f.input);
+            assertNotNull(orphan);
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals("Apply must adopt filter orphan; never re-seed stock from scaled padding",
+                    100, f.stockBottom());
+            assertSame(orphan, f.paddingSnapshots().get(f.input));
+            // Further stock writes stay scaled from the shared baseline — no vibrate ratchet.
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            assertEquals(100, f.stockBottom());
+        }
+    }
+
+    @Test public void filterRefusesDownwardStockRatchetFromSpuriousWrites() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            assertEquals(100, f.stockBottom());
+            // Spurious smaller write that is not a real stock refresh above scaled target.
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 30));
+            assertEquals(100, f.stockBottom());
+            // Real stock refresh above scaled target is allowed.
+            assertEquals(32, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 80));
+            assertEquals(80, f.stockBottom());
         }
     }
 
@@ -417,6 +458,13 @@ public final class GboardFrostedGlassBottomPaddingTest {
             Field loaded = stateClass.getDeclaredField("settingsLoaded");
             loaded.setAccessible(true);
             loaded.setBoolean(state, true);
+        }
+
+        @SuppressWarnings("unchecked")
+        void bindPaddingWindow() throws Exception {
+            Field field = GboardFrostedGlassRuntime.class.getDeclaredField("PADDING_VIEWS");
+            field.setAccessible(true);
+            ((Map<View, Window>) field.get(null)).put(input, window);
         }
 
         void setDecorHeight(int height) throws Exception {

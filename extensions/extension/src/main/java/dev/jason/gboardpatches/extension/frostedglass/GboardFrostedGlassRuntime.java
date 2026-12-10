@@ -2106,6 +2106,13 @@ public final class GboardFrostedGlassRuntime {
      * Called from the InputView {@code setPadding}/{@code setPaddingRelative} override before
      * {@code super}. Rewrites stock bottom padding to the scaled value so measure/layout never
      * observe the tall interim that flashes {@code Type.ime()} to Gemini on API 14+.
+     * <p>
+     * u32.22: the good open path (jump fixed, keyboard stable) always used one shared
+     * {@link InputPaddingSnapshot} with real stock. The bad path created an orphan write
+     * snapshot, then apply seeded a <em>second</em> snap from already-scaled
+     * {@code getPaddingBottom()} and ratcheted toward 0. Force the good path: always scale
+     * when percent &lt; 100, always share one snap (adopt orphan into {@link State} when it
+     * appears), never downward-ratchet stock from a scaled echo.
      * Visible for tests.
      */
     public static int filterInputViewBottomPadding(Object viewObj, int bottom) {
@@ -2116,18 +2123,20 @@ public final class GboardFrostedGlassRuntime {
         if (percent >= 100) {
             return bottom;
         }
-        InputPaddingSnapshot snap = paddingWriteSnapshot(view, bottom);
+        InputPaddingSnapshot snap = paddingSnapshotForWrite(view, bottom);
         int expectedScaled = scaleNavPaddingBottom(snap.stockBottom, percent);
         if (bottom != snap.lastAppliedBottom) {
-            // External write. Ignore a desynced read of our own scaled value so stock cannot
-            // ratchet downward across candidate/composition layouts.
-            if (bottom != expectedScaled) {
+            // External write. Ignore our own scaled echo. Refuse downward stock ratchets
+            // unless the candidate is clearly a real stock refresh above the scaled target.
+            if (bottom != expectedScaled
+                    && (snap.lastAppliedBottom < 0
+                    || bottom >= snap.stockBottom
+                    || bottom > expectedScaled)) {
                 snap.stockBottom = bottom;
                 expectedScaled = scaleNavPaddingBottom(snap.stockBottom, percent);
             }
         }
         snap.lastAppliedBottom = expectedScaled;
-        syncPaddingSnapshotIntoState(view, snap);
         return expectedScaled;
     }
 
@@ -2138,7 +2147,7 @@ public final class GboardFrostedGlassRuntime {
             synchronized (STATES) {
                 state = STATES.get(window);
             }
-            if (state != null) {
+            if (state != null && state.settingsLoaded) {
                 return state.navPaddingPercent;
             }
         }
@@ -2149,7 +2158,11 @@ public final class GboardFrostedGlassRuntime {
         }
     }
 
-    private static InputPaddingSnapshot paddingWriteSnapshot(View view, int incomingBottom) {
+    /**
+     * One shared padding baseline for filter + apply. Adopts an early-inflate orphan into
+     * {@link State} when the window binds so apply never re-seeds stock from scaled padding.
+     */
+    private static InputPaddingSnapshot paddingSnapshotForWrite(View view, int incomingBottom) {
         Window window = resolvePaddingWindow(view);
         if (window != null) {
             PADDING_VIEWS.put(view, window);
@@ -2162,6 +2175,11 @@ public final class GboardFrostedGlassRuntime {
                 if (existing != null) {
                     PADDING_WRITE_SNAPSHOTS.put(view, existing);
                     return existing;
+                }
+                InputPaddingSnapshot orphan = PADDING_WRITE_SNAPSHOTS.get(view);
+                if (orphan != null) {
+                    state.originalInputPaddings.put(view, orphan);
+                    return orphan;
                 }
                 InputPaddingSnapshot created =
                         new InputPaddingSnapshot(Math.max(0, incomingBottom));
@@ -2177,18 +2195,6 @@ public final class GboardFrostedGlassRuntime {
         fallback = new InputPaddingSnapshot(Math.max(0, incomingBottom));
         PADDING_WRITE_SNAPSHOTS.put(view, fallback);
         return fallback;
-    }
-
-    private static void syncPaddingSnapshotIntoState(View view, InputPaddingSnapshot snap) {
-        Window window = resolvePaddingWindow(view);
-        if (window == null) return;
-        PADDING_VIEWS.put(view, window);
-        State state;
-        synchronized (STATES) {
-            state = STATES.get(window);
-        }
-        if (state == null) return;
-        state.originalInputPaddings.put(view, snap);
     }
 
     private static Window resolvePaddingWindow(View view) {
@@ -2312,13 +2318,24 @@ public final class GboardFrostedGlassRuntime {
         int curBottom = inputView.getPaddingBottom();
         InputPaddingSnapshot snap = state.originalInputPaddings.get(inputView);
         if (snap == null) {
-            snap = new InputPaddingSnapshot(curBottom);
+            // Prefer a filter-owned snap when present; never invent stock from a value that is
+            // already the scaled target of a write-snapshot (u32.21 open-race ratchet).
+            InputPaddingSnapshot writeSnap = PADDING_WRITE_SNAPSHOTS.get(inputView);
+            if (writeSnap != null) {
+                snap = writeSnap;
+            } else {
+                snap = new InputPaddingSnapshot(curBottom);
+            }
             state.originalInputPaddings.put(inputView, snap);
+            PADDING_WRITE_SNAPSHOTS.put(inputView, snap);
         } else if (curBottom != snap.lastAppliedBottom) {
             int expectedScaled = scaleNavPaddingBottom(snap.stockBottom, state.navPaddingPercent);
             // Gboard refreshed the inset. Ignore a desynced read of our own scaled value so
             // stockBottom cannot ratchet downward across candidate/composition layouts.
-            if (curBottom != expectedScaled) {
+            if (curBottom != expectedScaled
+                    && (snap.lastAppliedBottom < 0
+                    || curBottom >= snap.stockBottom
+                    || curBottom > expectedScaled)) {
                 snap.stockBottom = curBottom;
             }
         }
