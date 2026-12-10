@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T04:06:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.17)\n\nEmergency restore after `v4.7.0-u32.16` hid the keyboard when bottom padding was below 100%:\n\n* **Stop pinning InputView height**: u32.16 pinned InputView/inputArea from a pre-layout measure (often height 0), crushing the IME to ~padding pixels so the keyboard never appeared.\n* **Window lock only after real measure**: Lock IME window height only when measured frame is at least 120px; never unlock to WRAP_CONTENT while scaled.\n* **Keep inset clamp**: `onComputeInsets` clamp remains so Gemini prompt-bar coverage stays stable once the keyboard is measurable.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.17/patches-4.7.0-u32.17.mpp",
+  "created_at": "2026-12-10T05:30:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.18)\n\nBuilds on `v4.7.0-u32.17` (keyboard visible again) with a real fix for the remaining Gemini content-above-IME jump:\n\n* **Sticky app IME coverage clamp**: ViewRoot computes insets *before* pre-draw can restore scaled padding. Keep a sticky `lockedAppImeCoverage` that survives window `setLayout` failure, clamp content/visible tops to it on every `onComputeInsets`, and re-assert window height if decor grows past that coverage. Still no InputView height pin (u32.16 keyboard-gone).\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.18/patches-4.7.0-u32.18.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.17"
+  "version": "4.7.0-u32.18"
 }

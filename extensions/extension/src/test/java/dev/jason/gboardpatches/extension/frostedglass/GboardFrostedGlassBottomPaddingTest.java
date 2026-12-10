@@ -201,6 +201,7 @@ public final class GboardFrostedGlassBottomPaddingTest {
             assertFalse(f.firePreDraw());
             assertTrue(f.firePreDraw());
             assertEquals(940, f.lockedImeHeight());
+            assertEquals(940, f.lockedAppImeCoverage());
 
             List<Integer> exposedCoverages = new ArrayList<>();
             f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
@@ -210,7 +211,7 @@ public final class GboardFrostedGlassBottomPaddingTest {
             f.setDecorHeight(1000);
 
             exposedCoverages.add(1000 - GboardFrostedGlassRuntime.clampedContentTopInsets(
-                    1000, f.lockedImeHeight(), 0));
+                    1000, f.lockedAppImeCoverage(), 0));
 
             f.applyPadding();
             exposedCoverages.add(f.windowHeight() > 0 ? f.windowHeight() : f.lockedImeHeight());
@@ -232,6 +233,63 @@ public final class GboardFrostedGlassBottomPaddingTest {
             }
             assertEquals(40, f.input.getPaddingBottom());
             assertEquals(940, f.lockedImeHeight());
+            assertEquals(940, f.lockedAppImeCoverage());
+        }
+    }
+
+    @Test public void computeInsetsBeforePaddingFixStillHoldsStickyCoverage() throws Exception {
+        // ViewRoot order: layout → onComputeInsets → pre-draw. Stock rewrite can publish a
+        // tall frame to computeInsets before applyPadding runs; sticky coverage must clamp.
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(940, f.lockedAppImeCoverage());
+
+            // Simulate Gboard stock rewrite + WRAP_CONTENT growth before our padding fix.
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            f.input.setPadding(0, 0, 0, 100);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setDecorHeight(1000);
+
+            InputMethodService.Insets insets = new InputMethodService.Insets();
+            insets.contentTopInsets = 0;
+            insets.visibleTopInsets = 0;
+            f.clampInsets(insets);
+            assertEquals("contentTop must clamp before padding is re-scaled",
+                    60, insets.contentTopInsets);
+            assertEquals("visibleTop must clamp before padding is re-scaled",
+                    60, insets.visibleTopInsets);
+            assertEquals(940, 1000 - insets.contentTopInsets);
+            assertEquals(100, f.input.getPaddingBottom());
+        }
+    }
+
+    @Test public void stickyCoverageSurvivesClearedWindowLock() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(940, f.lockedAppImeCoverage());
+
+            // Window LP lock cleared but sticky coverage retained (setLayout failure path).
+            Field locked = f.stateClass.getDeclaredField("lockedImeHeight");
+            locked.setAccessible(true);
+            locked.setInt(f.state, -1);
+            assertEquals(940, f.lockedAppImeCoverage());
+
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            f.setDecorHeight(1000);
+            InputMethodService.Insets insets = new InputMethodService.Insets();
+            insets.contentTopInsets = 0;
+            insets.visibleTopInsets = 0;
+            f.clampInsets(insets);
+            assertEquals(60, insets.contentTopInsets);
+            assertEquals(940, 1000 - insets.visibleTopInsets);
         }
     }
 
@@ -355,6 +413,12 @@ public final class GboardFrostedGlassBottomPaddingTest {
 
         int lockedImeHeight() throws Exception {
             Field field = stateClass.getDeclaredField("lockedImeHeight");
+            field.setAccessible(true);
+            return field.getInt(state);
+        }
+
+        int lockedAppImeCoverage() throws Exception {
+            Field field = stateClass.getDeclaredField("lockedAppImeCoverage");
             field.setAccessible(true);
             return field.getInt(state);
         }
