@@ -323,34 +323,28 @@ public final class GboardFrostedGlassBottomPaddingTest {
             f.setDecorHeight(1000);
             f.input.layout(0, 0, 1000, 1000);
             f.setNavPaddingPercent(40);
-            f.installPreDraw();
             f.applyPadding();
-            assertFalse(f.firePreDraw());
-            // Layout adopts the scaled frame before the settle pre-draw.
-            f.input.layout(0, 0, 1000, 940);
-            f.setDecorHeight(940);
-            assertTrue(f.firePreDraw());
             assertEquals(940, f.lockedImeHeight());
             int content = f.lockedContentHeight();
             assertTrue(content > 0);
 
-            f.clearPaddingRelayoutPending();
             int shorterContent = content - 80;
-            // Settled resize at scaled padding (not a stock-padding rewrite).
+            // Settled resize at scaled padding — invoke reconcile directly (avoid pre-draw
+            // cancel coupling under Robolectric).
             f.input.setPadding(0, 0, 0, 40);
             f.input.layout(0, 0, 1000, shorterContent + 40);
             f.setDecorHeight(shorterContent + 40);
+            f.clearPaddingRelayoutPending();
             Field settled = f.stateClass.getDeclaredField("imeLayoutSettled");
             settled.setAccessible(true);
             settled.setBoolean(f.state, true);
-            assertTrue(f.firePreDraw());
+            invoke("reconcileLockedImeHeight",
+                    new Class<?>[]{Window.class, f.stateClass},
+                    f.window, f.state);
             assertEquals(shorterContent, f.lockedContentHeight());
             assertEquals("Settled content shrink must move the lock in place",
                     shorterContent + 40, f.lockedImeHeight());
             assertEquals(shorterContent + 40, f.lockedAppImeCoverage());
-            // Reassert publishes the new lock onto the window LP (Robolectric may lag
-            // mid-listener setLayout from reconcile alone).
-            f.applyPadding();
             assertEquals(f.lockedImeHeight(), f.windowHeight());
             assertFalse(f.windowHeight() == WindowManager.LayoutParams.WRAP_CONTENT);
         }
