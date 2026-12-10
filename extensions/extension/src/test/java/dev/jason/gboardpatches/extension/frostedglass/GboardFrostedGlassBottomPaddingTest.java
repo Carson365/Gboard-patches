@@ -254,15 +254,23 @@ public final class GboardFrostedGlassBottomPaddingTest {
             int content = f.lockedContentHeight();
             assertTrue(content > 0);
 
-            // Stable scaled padding with shorter content (candidates collapsed).
+            // Candidate collapse + stock rewrite (the on-device path), shorter content.
             f.clearPaddingRelayoutPending();
-            f.input.layout(0, 0, 1000, content - 80 + 40);
-            f.setDecorHeight(content - 80 + 40);
-            assertTrue(f.firePreDraw());
+            int shorterContent = content - 80;
+            f.input.getLayoutParams().height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            f.input.setLayoutParams(f.input.getLayoutParams());
+            f.input.setPadding(0, 0, 0, 100);
+            f.input.layout(0, 0, 1000, shorterContent + 100);
+            f.setDecorHeight(shorterContent + 100);
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals(shorterContent, f.lockedContentHeight());
+            assertEquals(shorterContent + 40, f.lockedInputViewHeight());
             assertTrue("Content resize must keep an IME height pin", f.lockedImeHeight() > 0);
-            assertTrue(f.lockedInputViewHeight() > 0);
             assertEquals("Must not unlock window to WRAP_CONTENT on content resize",
                     f.lockedImeHeight(), f.windowHeight());
+            assertFalse("Window must stay pinned (not WRAP_CONTENT)",
+                    f.windowHeight() == WindowManager.LayoutParams.WRAP_CONTENT);
         }
     }
 

@@ -2332,8 +2332,14 @@ public final class GboardFrostedGlassRuntime {
             reassertLockedFrameHeights(window, inputView, state);
             return;
         }
+        // Prefer the InputView pin when present. getHeight() can still reflect a pre-pin /
+        // stock-tall measure until the next layout, which would look like a content change
+        // and re-arm paddingRelayoutPending (cancel loop / failed stable draw).
+        int frameForContent = state.lockedInputViewHeight > 0
+                ? state.lockedInputViewHeight
+                : inputView.getHeight();
         int contentHeight = Math.max(0,
-                inputView.getHeight() - inputView.getPaddingTop() - inputView.getPaddingBottom());
+                frameForContent - inputView.getPaddingTop() - inputView.getPaddingBottom());
         if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight) {
             int delta = contentHeight - state.lockedContentHeight;
             state.lockedContentHeight = contentHeight;
@@ -2345,8 +2351,9 @@ public final class GboardFrostedGlassRuntime {
             if (state.lockedImeHeight > 0) {
                 state.lockedImeHeight = Math.max(1, state.lockedImeHeight + delta);
             }
+            // Update pins in place — do not request another pre-draw cancel. Cancelling here
+            // prolonged the keyboard glitch (u32.13) and blocked a stable scaled draw.
             reassertLockedFrameHeights(window, inputView, state);
-            state.paddingRelayoutPending = true;
             return;
         }
         state.lockedContentHeight = contentHeight;
