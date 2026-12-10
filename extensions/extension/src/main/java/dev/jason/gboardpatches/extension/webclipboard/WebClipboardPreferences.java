@@ -2,9 +2,19 @@ package dev.jason.gboardpatches.extension.webclipboard;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
 import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.Locale;
+
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 public final class WebClipboardPreferences {
     public static final String PREF_FILE = "gboard_web_clipboard";
@@ -22,7 +32,16 @@ public final class WebClipboardPreferences {
     public static final String PREF_KEY_HUB_DEVICE = "pref_u32_hub_device";
     public static final String PREF_KEY_HUB_SYNC_SENSITIVE = "pref_u32_hub_sync_sensitive";
     public static final String PREF_KEY_HUB_LAST_TS_MS = "pref_u32_hub_last_ts_ms";
+    public static final String PREF_KEY_HUB_E2EE_KEY = "pref_u32_hub_e2ee_key";
     public static final String DEFAULT_HUB_URL = "http://100.73.187.54:4180";
+
+    private static final String ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore";
+    private static final String E2EE_WRAP_KEY_ALIAS = "u32_clip_e2ee_wrap_v1";
+    private static final String WRAPPED_KEY_PREFIX_AKS = "aksv1:";
+    private static final String WRAPPED_KEY_PREFIX_RAW = "rawv1:";
+    private static final byte[] E2EE_WRAP_AAD =
+            "u32-clip-pref-e2ee-key-v1".getBytes(StandardCharsets.UTF_8);
+    private static volatile boolean forceRealDeviceModeForTests;
 
     public static final boolean DEFAULT_ENABLED = false;
     public static final int DEFAULT_PORT = 8080;
@@ -339,6 +358,172 @@ public final class WebClipboardPreferences {
 
     public static void setHubLastTsMs(SharedPreferences preferences, long tsMs) {
         if (preferences != null) preferences.edit().putLong(PREF_KEY_HUB_LAST_TS_MS, tsMs).commit();
+    }
+
+    public static boolean hasHubE2eeKey(SharedPreferences preferences) {
+        if (preferences == null) return false;
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_E2EE_KEY);
+        return raw instanceof String s && !s.trim().isEmpty();
+    }
+
+    public static boolean isHubE2eeKeyStoreWrapped(SharedPreferences preferences) {
+        if (preferences == null) return false;
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_E2EE_KEY);
+        return raw instanceof String s && s.trim().startsWith(WRAPPED_KEY_PREFIX_AKS);
+    }
+
+    public static String getHubE2eeKey(SharedPreferences preferences) {
+        if (preferences == null) return "";
+        Object raw = preferences.getAll().get(PREF_KEY_HUB_E2EE_KEY);
+        if (!(raw instanceof String stored)) {
+            return "";
+        }
+        return unwrapStoredHubE2eeKey(stored);
+    }
+
+    public static String getHubE2eeKeyFingerprint(SharedPreferences preferences) {
+        String key = getHubE2eeKey(preferences);
+        if (key.isEmpty()) {
+            return "";
+        }
+        try {
+            return U32ClipCrypto.fromRoomKey(key).getKfp();
+        } catch (IllegalArgumentException ignored) {
+            return "";
+        }
+    }
+
+    public static void setHubE2eeKey(SharedPreferences preferences, String rawKey) {
+        if (preferences == null) return;
+        String clean = rawKey == null ? "" : rawKey.trim();
+        if (clean.isEmpty()) {
+            preferences.edit().remove(PREF_KEY_HUB_E2EE_KEY).commit();
+            return;
+        }
+        // Validate and canonicalize before storing.
+        byte[] masterBytes = U32ClipCrypto.decodeRoomKey(clean);
+        String canonical = U32ClipCrypto.encodeRoomKey(masterBytes);
+        String encoded = wrapHubE2eeKey(canonical);
+        preferences.edit().putString(PREF_KEY_HUB_E2EE_KEY, encoded).commit();
+    }
+
+    static void setForceRealDeviceModeForTests(boolean forceRealDevice) {
+        forceRealDeviceModeForTests = forceRealDevice;
+    }
+
+    static boolean isUnitTestRuntime() {
+        if (forceRealDeviceModeForTests) {
+            return false;
+        }
+        String fingerprint = android.os.Build.FINGERPRINT;
+        if ("robolectric".equalsIgnoreCase(fingerprint)) {
+            return true;
+        }
+        String vmName = System.getProperty("java.vm.name", "");
+        String runtimeName = System.getProperty("java.runtime.name", "");
+        boolean isAndroidRuntime = "Dalvik".equalsIgnoreCase(vmName)
+                || runtimeName.toLowerCase(Locale.US).contains("android");
+        return !isAndroidRuntime && (fingerprint == null || fingerprint.isEmpty());
+    }
+
+    static String wrapHubE2eeKey(String canonicalRoomKey) {
+        Throwable keyStoreError = null;
+        try {
+            SecretKey wrapKey = getOrCreateKeyStoreWrapKey();
+            if (wrapKey != null) {
+                return wrapWithSecretKey(wrapKey, canonicalRoomKey);
+            }
+        } catch (Throwable t) {
+            keyStoreError = t;
+        }
+        if (isUnitTestRuntime()) {
+            return WRAPPED_KEY_PREFIX_RAW + canonicalRoomKey;
+        }
+        throw new IllegalStateException(
+                "AndroidKeyStore is required to store the E2EE room key securely.",
+                keyStoreError);
+    }
+
+    static String unwrapStoredHubE2eeKey(String stored) {
+        if (stored == null) {
+            return "";
+        }
+        String trimmed = stored.trim();
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        if (trimmed.startsWith(WRAPPED_KEY_PREFIX_AKS)) {
+            try {
+                SecretKey wrapKey = loadExistingKeyStoreWrapKey();
+                if (wrapKey == null) {
+                    return "";
+                }
+                return unwrapWithSecretKey(wrapKey, trimmed);
+            } catch (Throwable ignored) {
+                return "";
+            }
+        }
+        if (!isUnitTestRuntime()) {
+            // Never accept unwrapped/raw keys on real Android hardware; fail closed.
+            return "";
+        }
+        if (trimmed.startsWith(WRAPPED_KEY_PREFIX_RAW)) {
+            String candidate = trimmed.substring(WRAPPED_KEY_PREFIX_RAW.length()).trim();
+            return U32ClipCrypto.isValidRoomKey(candidate) ? candidate : "";
+        }
+        return U32ClipCrypto.isValidRoomKey(trimmed) ? trimmed : "";
+    }
+
+    static String wrapWithSecretKey(SecretKey wrapKey, String canonicalRoomKey) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, wrapKey);
+        cipher.updateAAD(E2EE_WRAP_AAD);
+        byte[] iv = cipher.getIV();
+        byte[] ctAndTag = cipher.doFinal(canonicalRoomKey.getBytes(StandardCharsets.UTF_8));
+        Base64.Encoder enc = Base64.getUrlEncoder().withoutPadding();
+        return WRAPPED_KEY_PREFIX_AKS + enc.encodeToString(iv) + ":" + enc.encodeToString(ctAndTag);
+    }
+
+    static String unwrapWithSecretKey(SecretKey wrapKey, String wrappedValue) throws Exception {
+        String payload = wrappedValue.substring(WRAPPED_KEY_PREFIX_AKS.length());
+        int sep = payload.indexOf(':');
+        if (sep <= 0 || sep >= payload.length() - 1) {
+            return "";
+        }
+        Base64.Decoder dec = Base64.getUrlDecoder();
+        byte[] iv = dec.decode(payload.substring(0, sep));
+        byte[] ctAndTag = dec.decode(payload.substring(sep + 1));
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, wrapKey, new GCMParameterSpec(128, iv));
+        cipher.updateAAD(E2EE_WRAP_AAD);
+        byte[] pt = cipher.doFinal(ctAndTag);
+        String candidate = new String(pt, StandardCharsets.UTF_8).trim();
+        return U32ClipCrypto.isValidRoomKey(candidate) ? candidate : "";
+    }
+
+    private static SecretKey loadExistingKeyStoreWrapKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER);
+        ks.load(null);
+        return (SecretKey) ks.getKey(E2EE_WRAP_KEY_ALIAS, null);
+    }
+
+    private static SecretKey getOrCreateKeyStoreWrapKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance(ANDROID_KEYSTORE_PROVIDER);
+        ks.load(null);
+        SecretKey existing = (SecretKey) ks.getKey(E2EE_WRAP_KEY_ALIAS, null);
+        if (existing != null) {
+            return existing;
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(
+                KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE_PROVIDER);
+        kg.init(new KeyGenParameterSpec.Builder(
+                E2EE_WRAP_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build());
+        return kg.generateKey();
     }
 
     private static SharedPreferences.Editor ensureEditor(SharedPreferences.Editor editor,
