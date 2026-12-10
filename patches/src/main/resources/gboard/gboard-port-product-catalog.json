@@ -1,7 +1,7 @@
 {
   "$schema": "gboard-port-product-catalog.schema.json",
   "format": "gboard-port-product-catalog.v1",
-  "catalog_version": "1.24.0",
+  "catalog_version": "1.25.0",
   "composition": {
     "selected_only_call_chain": true,
     "runtime_feature_mask": false
@@ -137,6 +137,8 @@
     "gesture_dispatcher_type": "type",
     "gesture_stock_delegate_field": "field",
     "gesture_stock_dispatch": "method",
+    "hide_collapse_chevron_input_start": "method",
+    "hide_collapse_chevron_shown": "method",
     "incognito_dictation_flag": "field",
     "incognito_mode_toggle_ap_controller": "method",
     "incognito_mode_toggle_ap_order_factory": "method",
@@ -1381,6 +1383,37 @@
           ],
           "runtime_calls": [
             "GRAMMAR_CHECKER_RUNTIME_APPLY_FLAG_VALUE"
+          ]
+        }
+      ]
+    },
+    {
+      "feature_id": "hide_collapse_chevron",
+      "public_patch_name": "Hide Collapse Chevron",
+      "feature_marker": "dev.jason.gboardpatches.feature.hide_collapse_chevron",
+      "target_family_ids": [
+        "hidecollapsechevron.lifecycle"
+      ],
+      "migration_scope": "version-sensitive",
+      "consumer_files": [
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/features/hidecollapsechevron/GboardHideCollapseChevronFeatureMarkerPatch.kt",
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/features/hidecollapsechevron/GboardHideCollapseChevronLifecyclePatch.kt",
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/features/hidecollapsechevron/GboardHideCollapseChevronTargets.kt",
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/registry/GboardPatchRegistry.kt"
+      ],
+      "contributions": [
+        {
+          "contribution_id": "hide_collapse_chevron.lifecycle",
+          "anchor_family_id": "dedicated_bytecode",
+          "phase": "dedicated",
+          "order": 1975,
+          "required_bindings": [
+            "hide_collapse_chevron_input_start",
+            "hide_collapse_chevron_shown"
+          ],
+          "runtime_calls": [
+            "HIDE_COLLAPSE_CHEVRON_RUNTIME_ON_WINDOW_SHOWN",
+            "HIDE_COLLAPSE_CHEVRON_RUNTIME_ON_INPUT_VIEW_STARTED"
           ]
         }
       ]

@@ -105,6 +105,8 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     ENGLISH_UPPERCASE_TOGGLE_RUNTIME_GET_CACHED_PATCHED_METADATA("Ldev/jason/gboardpatches/extension/keyboard/GboardEnglishUppercaseToggleRuntime;->getCachedPatchedMetadata(Ljava/lang/Object;)Ljava/lang/Object;"),
     ENGLISH_UPPERCASE_TOGGLE_RUNTIME_IS_ENABLED("Ldev/jason/gboardpatches/extension/keyboard/GboardEnglishUppercaseToggleRuntime;->isEnabled()Z"),
     ENGLISH_UPPERCASE_TOGGLE_RUNTIME_IS_PATCHED_METADATA("Ldev/jason/gboardpatches/extension/keyboard/GboardEnglishUppercaseToggleRuntime;->isPatchedMetadata(Ljava/lang/Object;)Z"),
+    HIDE_COLLAPSE_CHEVRON_RUNTIME_ON_WINDOW_SHOWN("Ldev/jason/gboardpatches/extension/hidecollapsechevron/GboardHideCollapseChevronRuntime;->onWindowShown(Ljava/lang/Object;)V"),
+    HIDE_COLLAPSE_CHEVRON_RUNTIME_ON_INPUT_VIEW_STARTED("Ldev/jason/gboardpatches/extension/hidecollapsechevron/GboardHideCollapseChevronRuntime;->onInputViewStarted(Ljava/lang/Object;)V"),
     HIDE_LONG_PRESS_ACCENTS_RUNTIME_MAYBE_PATCH_METADATA("Ldev/jason/gboardpatches/extension/hidelongpressaccents/GboardHideLongPressAccentsRuntime;->maybePatchMetadata(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     LATIN_GLOBE_KEY_IGNORE_INTERVAL_RUNTIME_APPLY_OVERRIDE("Ldev/jason/gboardpatches/extension/keyboard/GboardLatinGlobeKeyIgnoreIntervalRuntime;->applyOverride(Ljava/lang/Object;)Ljava/lang/Object;"),
     LONG_PRESS_QUICK_ACTIONS_RUNTIME_MAYBE_ENSURE_LONG_PRESS_SCHEDULED("Ldev/jason/gboardpatches/extension/longpressquickactions/GboardLongPressQuickActionsRuntime;->maybeEnsureLongPressScheduled(Ljava/lang/Object;Landroid/view/View;)V"),
