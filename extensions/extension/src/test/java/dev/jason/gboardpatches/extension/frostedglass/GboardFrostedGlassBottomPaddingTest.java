@@ -293,30 +293,28 @@ public final class GboardFrostedGlassBottomPaddingTest {
         }
     }
 
-    @Test public void contentResizeUpdatesWindowLockWithoutWrapContentUnlock() throws Exception {
+    @Test public void stockPaddingRewriteDoesNotRatchetLockDownward() throws Exception {
+        // u32.18: stock rewrite with a stale measured height treated (h - stockPad) as
+        // content and shrank the lock until the keyboard disappeared.
         try (Fixture f = new Fixture()) {
             f.setDecorHeight(1000);
             f.input.layout(0, 0, 1000, 1000);
             f.setNavPaddingPercent(40);
-            f.installPreDraw();
             f.applyPadding();
-            assertFalse(f.firePreDraw());
-            assertTrue(f.firePreDraw());
             assertEquals(940, f.lockedImeHeight());
-            int content = f.lockedContentHeight();
-            assertTrue(content > 0);
+            assertEquals(940, f.lockedAppImeCoverage());
 
-            f.clearPaddingRelayoutPending();
-            int shorterContent = content - 80;
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            // Stock rewrite while measured height is still the scaled frame.
             f.input.setPadding(0, 0, 0, 100);
-            f.input.layout(0, 0, 1000, shorterContent + 100);
-            f.setDecorHeight(shorterContent + 100);
+            f.input.layout(0, 0, 1000, 940);
+            f.setDecorHeight(940);
             f.applyPadding();
             assertEquals(40, f.input.getPaddingBottom());
-            assertEquals(shorterContent, f.lockedContentHeight());
-            assertTrue(f.lockedImeHeight() >= 120);
-            assertEquals(f.lockedImeHeight(), f.windowHeight());
-            assertFalse(f.windowHeight() == WindowManager.LayoutParams.WRAP_CONTENT);
+            assertEquals("Padding rewrite must not ratchet the window lock down",
+                    940, f.lockedImeHeight());
+            assertEquals(940, f.lockedAppImeCoverage());
         }
     }
 
