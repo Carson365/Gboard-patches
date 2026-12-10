@@ -30,6 +30,7 @@ public final class GboardClipboardSnapshotReconcilerTest {
 
     @Before
     public void setUp() {
+        U32HubSyncClient.clearForTests();
         GboardClipboardSnapshotReconciler.clearForTests();
         GboardWebClipboardCaptureBootstrap.clearClipTextCacheForTests();
         Context app = RuntimeEnvironment.getApplication();
@@ -38,6 +39,8 @@ public final class GboardClipboardSnapshotReconcilerTest {
         WebClipboardPreferences.setHubUrl(prefs, "http://127.0.0.1:9");
         WebClipboardPreferences.setHubToken(prefs, "tok");
         WebClipboardPreferences.setHubDevice(prefs, "phone");
+        WebClipboardPreferences.setHubE2eeKey(
+                prefs, "u32k1_EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8");
 
         liveRows.set(new LinkedHashMap<>());
         GboardClipboardSnapshotReconciler.setQueryOverrideForTests(ctx -> liveRows.get());

@@ -947,6 +947,83 @@ public final class GboardPatchesSettingsActivity extends Activity
     }
 
     @Override
+    public void showSecretInputDialog(String title, String hint, String initialValue,
+            GboardPatchesSettingsContract.TextValueConsumer consumer) {
+        EditText input = new EditText(this);
+        final int maskedInputType = InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        final int visibleInputType = InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+        input.setInputType(maskedInputType);
+        input.setSingleLine(true);
+        input.setTypeface(Typeface.MONOSPACE);
+        if (hint != null && !hint.isEmpty()) {
+            input.setHint(hint);
+        }
+        input.setText(initialValue == null ? "" : initialValue);
+        input.setSelectAllOnFocus(true);
+
+        android.widget.CheckBox showKeyToggle = new android.widget.CheckBox(this);
+        showKeyToggle.setText("Show key");
+        showKeyToggle.setChecked(false);
+        showKeyToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            int selection = input.getSelectionStart();
+            input.setInputType(isChecked ? visibleInputType : maskedInputType);
+            input.setTypeface(Typeface.MONOSPACE);
+            if (selection >= 0 && selection <= input.getText().length()) {
+                input.setSelection(selection);
+            }
+        });
+
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(dp(24), dp(8), dp(24), 0);
+        container.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams toggleParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        toggleParams.topMargin = dp(8);
+        container.addView(showKeyToggle, toggleParams);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(container)
+                .setPositiveButton(text(R.string.gboard_patches_dialog_save), null)
+                .setNegativeButton(
+                        text(R.string.gboard_patches_dialog_cancel),
+                        null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            tintDialogButtons(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                try {
+                    consumer.accept(input.getText() == null ? "" : input.getText().toString());
+                    dialog.dismiss();
+                    renderCurrentScreenSafely();
+                } catch (IllegalArgumentException exception) {
+                    input.setError(exception.getMessage());
+                } catch (Throwable throwable) {
+                    Log.w(TAG, "Failed to persist secret setting", throwable);
+                    input.setError(text(R.string.gboard_patches_dialog_error_save_failed));
+                }
+            });
+        });
+        dialog.setOnDismissListener(ignored -> onManagedDialogDismissed());
+        try {
+            dialog.show();
+            onManagedDialogShown();
+            input.requestFocus();
+            input.setSelection(input.getText().length());
+        } catch (Throwable throwable) {
+            Log.w(TAG, "Failed to show secret input dialog", throwable);
+        }
+    }
+
+    @Override
     public void showPreviewDialog(GboardPatchesSettingsContract.PreviewSpec previewSpec) {
         showPreviewSheet(null, previewSpec);
     }

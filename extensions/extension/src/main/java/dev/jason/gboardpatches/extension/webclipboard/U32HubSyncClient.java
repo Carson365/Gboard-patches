@@ -31,6 +31,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -88,8 +89,37 @@ public final class U32HubSyncClient {
     private static volatile boolean sseConnecting;
     private static ScheduledFuture<?> pendingSseStop;
     private static long sseStopGeneration;
+    private static volatile String cachedRoomKey = "";
+    private static volatile U32ClipCrypto cachedCrypto;
 
     private U32HubSyncClient() {
+    }
+
+    public static void invalidateCryptoCache() {
+        cachedRoomKey = "";
+        cachedCrypto = null;
+    }
+
+    static U32ClipCrypto getCrypto(SharedPreferences prefs) {
+        String raw = WebClipboardPreferences.getHubE2eeKey(prefs);
+        if (raw == null || raw.isEmpty()) {
+            cachedRoomKey = "";
+            cachedCrypto = null;
+            return null;
+        }
+        U32ClipCrypto existing = cachedCrypto;
+        if (existing != null && raw.equals(cachedRoomKey)) {
+            return existing;
+        }
+        try {
+            U32ClipCrypto created = U32ClipCrypto.fromRoomKey(raw);
+            cachedRoomKey = raw;
+            cachedCrypto = created;
+            return created;
+        } catch (Throwable t) {
+            logWarn("u32 invalid E2EE room key", t);
+            return null;
+        }
     }
 
     public static boolean isSensitiveClip(ClipData clipData) {
@@ -140,7 +170,8 @@ public final class U32HubSyncClient {
         SharedPreferences prefs = WebClipboardPreferences.preferences(context);
         return WebClipboardPreferences.isHubEnabled(prefs)
                 && !WebClipboardPreferences.getHubToken(prefs).isEmpty()
-                && !WebClipboardPreferences.getHubUrl(prefs).isEmpty();
+                && !WebClipboardPreferences.getHubUrl(prefs).isEmpty()
+                && getCrypto(prefs) != null;
     }
 
     static String normalizeSource(String source) {
@@ -311,12 +342,23 @@ public final class U32HubSyncClient {
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
+                U32ClipCrypto crypto = getCrypto(prefs);
+                if (crypto == null) {
+                    logWarn("u32 pushEdit aborted: E2EE key missing or unreadable", null);
+                    return;
+                }
                 JSONObject payload = new JSONObject();
-                payload.put("text", newText);
-                payload.put("old_sha256", oldSha);
-                payload.put("old_text", oldText);
-                payload.put("source", device);
-                payload.put("sha256", sha);
+                String clientId = UUID.randomUUID().toString();
+                String normOld = U32ClipCrypto.normalizeNewlines(oldText);
+                String normNew = U32ClipCrypto.normalizeNewlines(newText);
+                payload.put("client_id", clientId);
+                payload.put("kfp", crypto.getKfp());
+                payload.put("kind", "text");
+                payload.put("old_tag", crypto.dedupeTagText(normOld));
+                payload.put("dedupe_tag", crypto.dedupeTagText(normNew));
+                payload.put("sender_tag", crypto.senderTag(device));
+                payload.put("ct", crypto.encryptClipPayload(
+                        clientId, "text", normNew, "", device, "", "", "", "", 0));
                 String resp = httpRequest(hubUrl + "/clip/api/edit", "POST", token,
                         "application/json; charset=utf-8",
                         payload.toString().getBytes(StandardCharsets.UTF_8), null, null);
@@ -370,10 +412,22 @@ public final class U32HubSyncClient {
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
+                U32ClipCrypto crypto = getCrypto(prefs);
+                if (crypto == null) {
+                    logWarn("u32 pushText aborted: E2EE key missing or unreadable", null);
+                    return;
+                }
                 JSONObject payload = new JSONObject();
-                payload.put("text", text);
-                payload.put("source", device);
-                payload.put("sha256", sha);
+                String clientId = UUID.randomUUID().toString();
+                String normText = U32ClipCrypto.normalizeNewlines(text);
+                payload.put("client_id", clientId);
+                payload.put("kfp", crypto.getKfp());
+                payload.put("kind", "text");
+                payload.put("dedupe_tag", crypto.dedupeTagText(normText));
+                payload.put("sender_tag", crypto.senderTag(device));
+                payload.put("ct", crypto.encryptClipPayload(
+                        clientId, "text", normText, "", device, "", "", "", "", 0));
+                payload.put("media_file", "");
                 String resp = httpRequest(hubUrl + "/clip/api/push", "POST", token,
                         "application/json; charset=utf-8",
                         payload.toString().getBytes(StandardCharsets.UTF_8), null, null);
@@ -410,10 +464,15 @@ public final class U32HubSyncClient {
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
+                U32ClipCrypto crypto = getCrypto(prefs);
+                if (crypto == null) {
+                    logWarn("u32 pushDelete aborted: E2EE key missing or unreadable", null);
+                    return;
+                }
                 JSONObject payload = new JSONObject();
-                payload.put("sha256", sha);
-                payload.put("text", text);
-                payload.put("source", device);
+                String normText = U32ClipCrypto.normalizeNewlines(text);
+                payload.put("dedupe_tag", crypto.dedupeTagText(normText));
+                payload.put("sender_tag", crypto.senderTag(device));
                 String resp = httpRequest(hubUrl + "/clip/api/delete", "POST", token,
                         "application/json; charset=utf-8",
                         payload.toString().getBytes(StandardCharsets.UTF_8), null, null);
@@ -461,9 +520,42 @@ public final class U32HubSyncClient {
                 if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
                     return;
                 }
+                U32ClipCrypto crypto = getCrypto(prefs);
+                if (crypto == null) {
+                    logWarn("u32 pushImage aborted: E2EE key missing or unreadable", null);
+                    return;
+                }
                 String ct = mimeType != null && !mimeType.isBlank() ? mimeType : "image/png";
-                String resp = httpRequest(hubUrl + "/clip/api/push-image", "POST", token,
-                        ct, bytes, device, fileName != null ? fileName : "android-clip.png");
+                String cleanLabel = fileName != null && !fileName.isBlank()
+                        ? fileName
+                        : "android-clip.png";
+                String clientId = UUID.randomUUID().toString();
+                String mediaId = UUID.randomUUID().toString();
+                U32ClipCrypto.EncryptedMediaBlob mediaBlob =
+                        crypto.encryptMediaBlob(clientId, mediaId, bytes);
+                String mediaResp = httpRequest(hubUrl + "/clip/api/media", "POST", token,
+                        "application/octet-stream", mediaBlob.cipherAndTag, null, null);
+                if (mediaResp == null) {
+                    return;
+                }
+                String mediaFile = new JSONObject(mediaResp).optString("media_file", "");
+                if (mediaFile.isEmpty()) {
+                    logWarn("u32 pushImage missing media_file in /clip/api/media response", null);
+                    return;
+                }
+                JSONObject payload = new JSONObject();
+                payload.put("client_id", clientId);
+                payload.put("kfp", crypto.getKfp());
+                payload.put("kind", "image");
+                payload.put("dedupe_tag", crypto.dedupeTagImage(bytes));
+                payload.put("sender_tag", crypto.senderTag(device));
+                payload.put("ct", crypto.encryptClipPayload(
+                        clientId, "image", "", cleanLabel, device, ct,
+                        mediaId, mediaBlob.mediaKeyB64, mediaBlob.mediaIvB64, bytes.length));
+                payload.put("media_file", mediaFile);
+                String resp = httpRequest(hubUrl + "/clip/api/push", "POST", token,
+                        "application/json; charset=utf-8",
+                        payload.toString().getBytes(StandardCharsets.UTF_8), null, null);
                 if (resp != null) {
                     JSONObject item = new JSONObject(resp).optJSONObject("item");
                     if (item != null) {
@@ -526,6 +618,13 @@ public final class U32HubSyncClient {
     static boolean pullSinceBlocking(Context app, boolean force) {
         try {
             SharedPreferences prefs = WebClipboardPreferences.preferences(app);
+            if (getCrypto(prefs) == null) {
+                logWarn("u32 pullSince aborted: E2EE key missing or unreadable", null);
+                if (force) {
+                    toast(app, "u32.top Hub Sync requires an E2EE Room Key.");
+                }
+                return false;
+            }
             String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
             String token = WebClipboardPreferences.getHubToken(prefs);
             String device = WebClipboardPreferences.getHubDevice(prefs);
@@ -574,39 +673,103 @@ public final class U32HubSyncClient {
         return "clear".equalsIgnoreCase(kind) || "clear".equalsIgnoreCase(event);
     }
 
+    private static final class ResolvedInboundItem {
+        final JSONObject raw;
+        final long tsMs;
+        final boolean isClear;
+        final boolean isDelete;
+        final boolean isEdit;
+        final boolean ownSource;
+        final String kind;
+        final String text;
+        final String dedupeTag;
+        final String replacedTag;
+
+        ResolvedInboundItem(
+                JSONObject raw,
+                long tsMs,
+                boolean isClear,
+                boolean isDelete,
+                boolean isEdit,
+                boolean ownSource,
+                String kind,
+                String text,
+                String dedupeTag,
+                String replacedTag) {
+            this.raw = raw;
+            this.tsMs = tsMs;
+            this.isClear = isClear;
+            this.isDelete = isDelete;
+            this.isEdit = isEdit;
+            this.ownSource = ownSource;
+            this.kind = kind;
+            this.text = text;
+            this.dedupeTag = dedupeTag;
+            this.replacedTag = replacedTag;
+        }
+    }
+
+    private static ResolvedInboundItem resolveInboundItem(
+            JSONObject item, String device, U32ClipCrypto crypto) {
+        if (item == null) {
+            return null;
+        }
+        if (crypto == null) {
+            logWarn("u32 skipping inbound item: E2EE key missing or unreadable", null);
+            return null;
+        }
+        long tsMs = item.optLong("ts_ms", 0L);
+        String senderTag = item.optString("sender_tag", "");
+        boolean ownSource = !senderTag.isEmpty() && crypto.senderTag(device).equals(senderTag);
+
+        if (isClearItem(item)) {
+            if (senderTag.isEmpty()) {
+                logWarn("u32 skipping clear: missing sender_tag", null);
+                return null;
+            }
+            return new ResolvedInboundItem(
+                    item, tsMs, true, false, false, ownSource,
+                    "clear", "", "", "");
+        }
+        String rawKind = item.optString("kind", "text");
+        if (item.optBoolean("deleted", false)
+                || "delete".equalsIgnoreCase(rawKind)
+                || "deleted".equalsIgnoreCase(rawKind)) {
+            String dedupeTag = item.optString("dedupe_tag", "");
+            if (dedupeTag.isEmpty() || senderTag.isEmpty()) {
+                logWarn("u32 skipping delete: missing dedupe_tag or sender_tag", null);
+                return null;
+            }
+            return new ResolvedInboundItem(
+                    item, tsMs, false, true, false, ownSource,
+                    "delete", "", dedupeTag, "");
+        }
+        U32ClipCrypto.DecryptedClip dec = crypto.decryptClipPayload(item);
+        if (dec == null) {
+            logWarn("u32 skipping clip: missing E2EE fields or decryption failed", null);
+            return null;
+        }
+        boolean own = ownSource || isSameSourceDevice(device, dec.source);
+        String replacedTag = item.optString("replaced_tag", "");
+        boolean isEdit = item.optBoolean("_is_edit", false) || !replacedTag.isEmpty();
+        return new ResolvedInboundItem(
+                item, tsMs, false, false, isEdit, own,
+                dec.kind, dec.text, "", replacedTag);
+    }
+
     static boolean applySinceBatch(
             Context app, String device, SharedPreferences prefs, JSONArray items) {
         if (items == null || items.length() == 0) {
             return false;
         }
+        U32ClipCrypto crypto = getCrypto(prefs);
+        if (crypto == null) {
+            logWarn("u32 applySinceBatch aborted: E2EE key missing or unreadable", null);
+            return false;
+        }
+        ResolvedInboundItem[] resolvedItems = new ResolvedInboundItem[items.length()];
         int lastTextIdx = -1;
         int lastClearIdx = -1;
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.optJSONObject(i);
-            if (item == null || isSameSourceDevice(device, item.optString("source"))) {
-                continue;
-            }
-            if (isClearItem(item)) {
-                lastClearIdx = i;
-                lastTextIdx = -1;
-                continue;
-            }
-            String kind = item.optString("kind", "text");
-            if (item.optBoolean("deleted", false)
-                    || "delete".equalsIgnoreCase(kind)
-                    || "deleted".equalsIgnoreCase(kind)) {
-                continue;
-            }
-            if (!item.optString("replaced_sha256", "").isEmpty()
-                    || item.optBoolean("_is_edit", false)) {
-                continue;
-            }
-            if ("text".equals(kind) && !item.optString("text", "").isEmpty()) {
-                lastTextIdx = i;
-            }
-        }
-
-        boolean applied = false;
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null) {
@@ -616,46 +779,60 @@ public final class U32HubSyncClient {
             if (tsMs > 0L) {
                 updateLastTs(prefs, tsMs);
             }
-            if (isSameSourceDevice(device, item.optString("source"))) {
+            ResolvedInboundItem resolved = resolveInboundItem(item, device, crypto);
+            resolvedItems[i] = resolved;
+            if (resolved == null || resolved.ownSource) {
                 continue;
             }
-            if (isClearItem(item)) {
-                if (applyInboundClear(app, device, prefs, item)) {
+            if (resolved.isClear) {
+                lastClearIdx = i;
+                lastTextIdx = -1;
+                continue;
+            }
+            if (resolved.isDelete || resolved.isEdit) {
+                continue;
+            }
+            if ("text".equals(resolved.kind) && !resolved.text.isEmpty()) {
+                lastTextIdx = i;
+            }
+        }
+
+        boolean applied = false;
+        for (int i = 0; i < resolvedItems.length; i++) {
+            ResolvedInboundItem resolved = resolvedItems[i];
+            if (resolved == null || resolved.ownSource) {
+                continue;
+            }
+            if (resolved.isClear) {
+                if (applyInboundClearResolved(app, resolved)) {
                     applied = true;
                 }
                 continue;
             }
-            String kind = item.optString("kind", "text");
-            if (item.optBoolean("deleted", false)
-                    || "delete".equalsIgnoreCase(kind)
-                    || "deleted".equalsIgnoreCase(kind)) {
-                applyInboundDelete(app, device, prefs, item);
+            if (resolved.isDelete) {
+                applyInboundDeleteResolved(app, resolved, crypto);
                 continue;
             }
             if (i < lastClearIdx) {
                 continue;
             }
-            if (!"text".equals(kind)) {
+            if (!"text".equals(resolved.kind) || resolved.text.isEmpty()) {
                 continue;
             }
-            String txt = item.optString("text", "");
-            if (txt.isEmpty()) {
-                continue;
-            }
-            String replacedSha = item.optString("replaced_sha256", "");
             int updatedRows = 0;
-            if (!replacedSha.isEmpty()) {
-                updatedRows = updateLocalGboardClipIfPresent(app, replacedSha, txt);
+            if (!resolved.replacedTag.isEmpty()) {
+                updatedRows = updateLocalGboardClipIfPresent(
+                        app, resolved.replacedTag, resolved.text, crypto);
             }
-            DEDUPE_TRACKER.remember(txt, SystemClock.elapsedRealtime());
+            DEDUPE_TRACKER.remember(resolved.text, SystemClock.elapsedRealtime());
             if (updatedRows > 0) {
                 // Local row updated in-place; skip setPrimaryClip to avoid a duplicate row.
                 applied = true;
             } else if (i == lastTextIdx) {
-                applyInboundText(app, txt);
+                applyInboundText(app, resolved.text);
                 applied = true;
             } else {
-                if (insertLocalGboardClipIfAbsent(app, txt, tsMs)) {
+                if (insertLocalGboardClipIfAbsent(app, resolved.text, resolved.tsMs)) {
                     applied = true;
                 }
             }
@@ -786,7 +963,10 @@ public final class U32HubSyncClient {
                 String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
                 String token = WebClipboardPreferences.getHubToken(prefs);
                 String device = WebClipboardPreferences.getHubDevice(prefs);
-                if (!WebClipboardPreferences.isHubEnabled(prefs) || token.isEmpty() || hubUrl.isEmpty()) {
+                if (!WebClipboardPreferences.isHubEnabled(prefs)
+                        || token.isEmpty()
+                        || hubUrl.isEmpty()
+                        || getCrypto(prefs) == null) {
                     break;
                 }
                 long cursorTs = Math.max(
@@ -957,41 +1137,40 @@ public final class U32HubSyncClient {
         if (item == null) {
             return null;
         }
+        U32ClipCrypto crypto = getCrypto(prefs);
+        if (crypto == null) {
+            logWarn("u32 applyInboundClipItem aborted: E2EE key missing or unreadable", null);
+            return null;
+        }
         long tsMs = item.optLong("ts_ms", 0L);
         if (tsMs > 0L) {
             updateLastTs(prefs, tsMs);
         }
-        if (isSameSourceDevice(device, item.optString("source"))) {
+        ResolvedInboundItem resolved = resolveInboundItem(item, device, crypto);
+        if (resolved == null || resolved.ownSource) {
             return null;
         }
-        if (isClearItem(item)) {
-            applyInboundClear(app, device, prefs, item);
+        if (resolved.isClear) {
+            applyInboundClearResolved(app, resolved);
             return null;
         }
-        String kind = item.optString("kind", "text");
-        if (item.optBoolean("deleted", false)
-                || "delete".equalsIgnoreCase(kind)
-                || "deleted".equalsIgnoreCase(kind)) {
-            applyInboundDelete(app, device, prefs, item);
+        if (resolved.isDelete) {
+            applyInboundDeleteResolved(app, resolved, crypto);
             return null;
         }
-        if (!"text".equals(kind)) {
+        if (!"text".equals(resolved.kind) || resolved.text.isEmpty()) {
             return null;
         }
-        String txt = item.optString("text", "");
-        if (txt.isEmpty()) {
-            return null;
-        }
-        String replacedSha = item.optString("replaced_sha256", "");
         int updatedRows = 0;
-        if (!replacedSha.isEmpty()) {
-            updatedRows = updateLocalGboardClipIfPresent(app, replacedSha, txt);
+        if (!resolved.replacedTag.isEmpty()) {
+            updatedRows = updateLocalGboardClipIfPresent(
+                    app, resolved.replacedTag, resolved.text, crypto);
         }
-        DEDUPE_TRACKER.remember(txt, SystemClock.elapsedRealtime());
+        DEDUPE_TRACKER.remember(resolved.text, SystemClock.elapsedRealtime());
         if (setAsPrimary && updatedRows == 0) {
-            applyInboundText(app, txt);
+            applyInboundText(app, resolved.text);
         }
-        return txt;
+        return resolved.text;
     }
 
     static boolean applyInboundClear(
@@ -1002,17 +1181,28 @@ public final class U32HubSyncClient {
         if (item == null) {
             return false;
         }
+        U32ClipCrypto crypto = getCrypto(prefs);
+        if (crypto == null) {
+            logWarn("u32 applyInboundClear aborted: E2EE key missing or unreadable", null);
+            return false;
+        }
         long tsMs = item.optLong("ts_ms", 0L);
         if (tsMs > 0L) {
             updateLastTs(prefs, tsMs);
-            if (tsMs > lastClearedServerTsMs) {
-                lastClearedServerTsMs = tsMs;
-            }
         }
-        if (isSameSourceDevice(device, item.optString("source"))) {
+        ResolvedInboundItem resolved = resolveInboundItem(item, device, crypto);
+        if (resolved == null || resolved.ownSource) {
             return false;
         }
-        return clearLocalUnpinnedGboardClips(app, tsMs) > 0;
+        return applyInboundClearResolved(app, resolved);
+    }
+
+    private static boolean applyInboundClearResolved(
+            Context app, ResolvedInboundItem resolved) {
+        if (resolved.tsMs > lastClearedServerTsMs) {
+            lastClearedServerTsMs = resolved.tsMs;
+        }
+        return clearLocalUnpinnedGboardClips(app, resolved.tsMs) > 0;
     }
 
     static void applyInboundDelete(
@@ -1023,32 +1213,32 @@ public final class U32HubSyncClient {
         if (item == null) {
             return;
         }
+        U32ClipCrypto crypto = getCrypto(prefs);
+        if (crypto == null) {
+            logWarn("u32 applyInboundDelete aborted: E2EE key missing or unreadable", null);
+            return;
+        }
         long tsMs = item.optLong("ts_ms", 0L);
         if (tsMs > 0L) {
             updateLastTs(prefs, tsMs);
         }
-        if (isSameSourceDevice(device, item.optString("source"))) {
+        ResolvedInboundItem resolved = resolveInboundItem(item, device, crypto);
+        if (resolved == null || resolved.ownSource) {
             return;
         }
-        if (tsMs > 0L && tsMs <= lastClearedServerTsMs && !item.optBoolean("pinned", false)) {
+        applyInboundDeleteResolved(app, resolved, crypto);
+    }
+
+    private static void applyInboundDeleteResolved(
+            Context app, ResolvedInboundItem resolved, U32ClipCrypto crypto) {
+        if (resolved.tsMs > 0L && resolved.tsMs <= lastClearedServerTsMs
+                && !resolved.raw.optBoolean("pinned", false)) {
             return;
         }
-        String sha = item.optString("sha256", "");
-        String txt = item.optString("text", "");
-        if (sha.isEmpty() && !txt.isEmpty()) {
-            sha = sha256Hex(txt);
-        }
-        if (sha.isEmpty() && txt.isEmpty()) {
+        if (crypto == null || resolved.dedupeTag.isEmpty()) {
             return;
         }
-        if (!sha.isEmpty()) {
-            markSelfSuppressedSha(sha);
-        }
-        if (!txt.isEmpty()) {
-            DEDUPE_TRACKER.remember(txt, SystemClock.elapsedRealtime());
-            markSelfSuppressedSha(sha256Hex(txt));
-        }
-        deleteLocalGboardClipsMatching(app, sha, txt);
+        deleteLocalGboardClipsMatching(app, resolved.dedupeTag, crypto);
     }
 
     private static boolean insertLocalGboardClipIfAbsent(
@@ -1158,18 +1348,14 @@ public final class U32HubSyncClient {
     }
 
     private static int deleteLocalGboardClipsMatching(
-            Context app, String sha256, String text) {
-        if (app == null) {
-            return 0;
-        }
-        boolean haveSha = sha256 != null && !sha256.isEmpty();
-        boolean haveText = text != null && !text.isEmpty();
-        if (!haveSha && !haveText) {
+            Context app, String dedupeTag, U32ClipCrypto crypto) {
+        if (app == null || crypto == null || dedupeTag == null || dedupeTag.isEmpty()) {
             return 0;
         }
         try {
             Uri collectionUri = GboardClipboardSnapshotReconciler.clipboardCollectionUri(app);
             List<Long> matchingIds = new ArrayList<>();
+            long now = SystemClock.elapsedRealtime();
             try (Cursor cursor = app.getContentResolver().query(
                     collectionUri, new String[]{"_id", "text"}, null, null, null)) {
                 if (cursor != null) {
@@ -1181,10 +1367,10 @@ public final class U32HubSyncClient {
                             if (rowText == null || rowText.isEmpty()) {
                                 continue;
                             }
-                            if ((haveText && text.equals(rowText))
-                                    || (haveSha && sha256.equals(sha256Hex(rowText)))) {
+                            if (dedupeTag.equals(crypto.dedupeTagText(rowText))) {
                                 matchingIds.add(cursor.getLong(idCol));
                                 markSelfSuppressedSha(sha256Hex(rowText));
+                                DEDUPE_TRACKER.remember(rowText, now);
                             }
                         }
                     }
@@ -1206,8 +1392,12 @@ public final class U32HubSyncClient {
     }
 
     private static int updateLocalGboardClipIfPresent(
-            Context app, String replacedSha, String newText) {
-        if (app == null || replacedSha == null || replacedSha.isEmpty()
+            Context app,
+            String replacedTag,
+            String newText,
+            U32ClipCrypto crypto) {
+        if (app == null || crypto == null
+                || replacedTag == null || replacedTag.isEmpty()
                 || newText == null || newText.isEmpty()) {
             return 0;
         }
@@ -1222,8 +1412,12 @@ public final class U32HubSyncClient {
                     if (idCol >= 0 && textCol >= 0) {
                         while (cursor.moveToNext()) {
                             String rowText = cursor.getString(textCol);
-                            if (rowText != null && replacedSha.equals(sha256Hex(rowText))) {
+                            if (rowText == null) {
+                                continue;
+                            }
+                            if (replacedTag.equals(crypto.dedupeTagText(rowText))) {
                                 matchingIds.add(cursor.getLong(idCol));
+                                markSelfSuppressedSha(sha256Hex(rowText));
                             }
                         }
                     }
@@ -1233,7 +1427,6 @@ public final class U32HubSyncClient {
                 return 0;
             }
             markSelfSuppressedSha(sha256Hex(newText));
-            markSelfSuppressedSha(replacedSha);
             ContentValues cv = new ContentValues();
             cv.put("text", newText);
             int updated = 0;
@@ -1410,6 +1603,7 @@ public final class U32HubSyncClient {
 
     static void clearForTests() {
         stopSse();
+        invalidateCryptoCache();
         lastKnownServerTsMs = 0L;
         lastClearedServerTsMs = 0L;
         SELF_SUPPRESSED_SHAS.clear();
