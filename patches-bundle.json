@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T06:30:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.20)\n\nGemini content jump after u32.19 (keyboard stable again):\n\n* **API 14+ Type.ime() is the window frame**: contentTopInsets clamp only shrank the IME source on Android 13; Gemini still saw WRAP_CONTENT flashes.\n* **Attrs-based window height hold**: restore locked pixel height when LayoutParams drift to WRAP_CONTENT — not the u32.18 decorHeight>coverage loop.\n* **Still no InputView height pin.**\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.20/patches-4.7.0-u32.20.mpp",
+  "created_at": "2026-12-10T18:55:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.21)\n\nGemini last-char jump that survived u32.13–20:\n\n* **Root cause**: stock InputView bottom padding was still measured before pre-draw; API 14+ Type.ime() is the window frame.\n* **Fix**: scale stock padding inside InputView.setPadding/setPaddingRelative before requestLayout so the tall interim never enters measure.\n* **Still no InputView height pin / no mid-layout setLayout loop.**\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.21/patches-4.7.0-u32.21.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.20"
+  "version": "4.7.0-u32.21"
 }
