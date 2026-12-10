@@ -113,7 +113,11 @@ public final class GboardClipboardSettingsFeatureTest {
 
         List<GboardPatchesSettingsContract.Section> sections = hubScreen.getSections();
         Assert.assertEquals(
-                Arrays.asList("u32.top Hub Sync", "Connection & Identity", "Privacy"),
+                Arrays.asList(
+                        "u32.top Hub Sync",
+                        "Connection & Identity",
+                        "End-to-End Encryption",
+                        "Privacy"),
                 sectionTitles(sections));
         GboardPatchesSettingsContract.ToggleRow enableRow =
                 (GboardPatchesSettingsContract.ToggleRow) findRow(hubScreen, "Enable u32.top Hub Sync");
@@ -123,6 +127,15 @@ public final class GboardClipboardSettingsFeatureTest {
         Assert.assertEquals(
                 "SelectorRow",
                 findRow(hubScreen, "Device Sync Token").getClass().getSimpleName());
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(hubScreen, "E2EE Room Key").getClass().getSimpleName());
+        Assert.assertEquals(
+                "DetailRow",
+                findRow(hubScreen, "Key Fingerprint (kfp)").getClass().getSimpleName());
+        Assert.assertEquals(
+                "CommandRow",
+                findRow(hubScreen, "Generate New E2EE Room Key").getClass().getSimpleName());
         Assert.assertEquals(
                 "CommandRow",
                 findRow(hubScreen, "Sync Now").getClass().getSimpleName());

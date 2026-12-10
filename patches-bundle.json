@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-09T01:25:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.12)\n\nBuilds on `v4.7.0-u32.11` with native `clear` stream handling from `u32.top/clip`:\n\n* **Native `event: clear` / `kind: \"clear\"` sync**: Handles live SSE `event: clear` and `/clip/api/since` / SSE replay `kind: \"clear\"` payloads.\n* **Selective unpinned deletion & echo suppression**: Deletes only unpinned/non-special local Gboard rows at or before `ts_ms` (preserving pinned items and newer clips), suppresses outbound `POST /clip/api/delete` echoes, advances the sync cursor, and refreshes any visible clipboard drawer.\n* **Delete burst short-circuiting**: Short-circuits redundant per-item `delete` events emitted alongside or before `clear` at `ts_ms <= clearTsMs` so large clears finish in one shot.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.12/patches-4.7.0-u32.12.mpp",
+  "created_at": "2026-12-10T01:35:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.13)\n\nBuilds on `v4.7.0-u32.12` with unversioned E2EE clipboard sync and a keyboard bottom-padding jump fix:\n\n* **Unversioned E2EE-only clipboard sync**: Fail-closed end-to-end encryption for hub clipboard push/edit/delete/clear/image — no wire `v` / `enc_v`, plaintext rejected; room key wrapped under AndroidKeyStore (`aksv1:`) with settings UI for secret key + fingerprint.\n* **Keyboard bottom-padding jump fix**: Stops the frosted-glass keyboard jump when bottom / nav padding is below 100%.\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.13/patches-4.7.0-u32.13.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.12"
+  "version": "4.7.0-u32.13"
 }

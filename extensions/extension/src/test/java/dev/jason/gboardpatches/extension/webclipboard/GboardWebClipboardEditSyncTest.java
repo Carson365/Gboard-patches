@@ -53,10 +53,13 @@ import org.robolectric.shadows.ShadowLooper;
 @Config(sdk = 33, manifest = Config.NONE)
 @ConscryptMode(ConscryptMode.Mode.OFF)
 public final class GboardWebClipboardEditSyncTest {
+    private static final String TEST_E2EE_KEY =
+            "u32k1_EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8";
     private TestHttpServer server;
 
     @Before
     public void clearClipTextCache() {
+        U32HubSyncClient.clearForTests();
         GboardWebClipboardCaptureBootstrap.clearClipTextCacheForTests();
     }
 
@@ -159,8 +162,16 @@ public final class GboardWebClipboardEditSyncTest {
         assertEquals(0, queryCalls.get());
         assertTrue(secondEditLatch.await(5, TimeUnit.SECONDS));
         JSONObject payload = new JSONObject(requests.get(requests.size() - 1));
-        assertEquals(sha256Hex("before edit"), payload.getString("old_sha256"));
-        assertEquals("after edit", payload.getString("text"));
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
+        assertFalse(payload.has("v"));
+        assertFalse(payload.has("enc_v"));
+        assertFalse(payload.has("old_sha256"));
+        assertFalse(payload.has("text"));
+        assertEquals(crypto.dedupeTagText("before edit"), payload.getString("old_tag"));
+        assertEquals(crypto.dedupeTagText("after edit"), payload.getString("dedupe_tag"));
+        U32ClipCrypto.DecryptedClip dec = crypto.decryptClipPayload(payload);
+        assertNotNull(dec);
+        assertEquals("after edit", dec.text);
         assertEquals("after edit", GboardClipboardSnapshotReconciler.getCachedRow(42L).text);
     }
 
@@ -202,7 +213,12 @@ public final class GboardWebClipboardEditSyncTest {
         assertTrue(deleteLatch.await(5, TimeUnit.SECONDS));
         assertEquals(1, deleteBodies.size());
         JSONObject payload = new JSONObject(deleteBodies.get(0));
-        assertEquals(sha256Hex("delete immediately"), payload.getString("sha256"));
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
+        assertFalse(payload.has("v"));
+        assertFalse(payload.has("enc_v"));
+        assertFalse(payload.has("sha256"));
+        assertFalse(payload.has("text"));
+        assertEquals(crypto.dedupeTagText("delete immediately"), payload.getString("dedupe_tag"));
         assertNull(GboardClipboardSnapshotReconciler.getCachedRow(55L));
     }
 
@@ -336,6 +352,7 @@ public final class GboardWebClipboardEditSyncTest {
         cm.addPrimaryClipChangedListener(listener);
 
         try {
+            U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
             CountDownLatch releaseLiveEvents = new CountDownLatch(1);
             CountDownLatch streamFinished = new CountDownLatch(1);
             List<HttpRequest> eventRequests = new CopyOnWriteArrayList<>();
@@ -343,45 +360,41 @@ public final class GboardWebClipboardEditSyncTest {
             server = new TestHttpServer();
             server.route("/clip/api/events", (req, out) -> {
                 eventRequests.add(req);
-                String replayStream = "HTTP/1.1 200 OK\r\n"
-                        + "Content-Type: text/event-stream\r\n"
-                        + "Connection: close\r\n\r\n"
-                        + "id: 2000\n"
-                        + "event: ready\n"
-                        + "data: {\"server_ts_ms\":2500,\"replay_count\":4}\n\n"
-                        + "id: 2501\n"
-                        + "event: clip\n"
-                        + "data: {\"ts_ms\":2100,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"replayed-older\"}\n\n"
-                        + "id: 2502\n"
-                        + "event: edit\n"
-                        + "data: {\"ts_ms\":2200,\"source\":\"desktop\",\"kind\":\"text\",\"replaced_sha256\":\""
-                        + sha256Hex("local-to-edit")
-                        + "\",\"text\":\"local-edited-via-replay\"}\n\n"
-                        + "id: 2503\n"
-                        + "event: delete\n"
-                        + "data: {\"ts_ms\":2300,\"source\":\"desktop\",\"text\":\"local-to-delete\"}\n\n"
-                        + "id: 2600\n"
-                        + "event: clip\n"
-                        + "data: {\"ts_ms\":2600,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"replayed-newest\"}\n\n";
-                out.write(replayStream.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-
-                releaseLiveEvents.await(5, TimeUnit.SECONDS);
-
-                String liveStream = "id: 2700\n"
-                        + "event: clip\n"
-                        + "data: {\"ts_ms\":2700,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"live-suggestion-clip\"}\n\n"
-                        + "id: 2800\n"
-                        + "event: edit\n"
-                        + "data: {\"ts_ms\":2800,\"source\":\"desktop\",\"kind\":\"text\",\"replaced_sha256\":\""
-                        + sha256Hex("local-edited-via-replay")
-                        + "\",\"text\":\"local-edited-live\"}\n\n";
-                out.write(liveStream.getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                streamFinished.countDown();
                 try {
+                    String replayStream = "HTTP/1.1 200 OK\r\n"
+                            + "Content-Type: text/event-stream\r\n"
+                            + "Connection: close\r\n\r\n"
+                            + "id: 2000\n"
+                            + "event: ready\n"
+                            + "data: {\"server_ts_ms\":2500,\"replay_count\":4}\n\n"
+                            + "id: 2501\n"
+                            + "event: clip\n"
+                            + "data: " + v2ClipJson(crypto, 2100L, "cid-r1", "desktop", "replayed-older", null) + "\n\n"
+                            + "id: 2502\n"
+                            + "event: edit\n"
+                            + "data: " + v2ClipJson(crypto, 2200L, "cid-r2", "desktop", "local-edited-via-replay", "local-to-edit") + "\n\n"
+                            + "id: 2503\n"
+                            + "event: delete\n"
+                            + "data: " + v2DeleteJson(crypto, 2300L, "desktop", "local-to-delete", false) + "\n\n"
+                            + "id: 2600\n"
+                            + "event: clip\n"
+                            + "data: " + v2ClipJson(crypto, 2600L, "cid-r3", "desktop", "replayed-newest", null) + "\n\n";
+                    out.write(replayStream.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+
+                    releaseLiveEvents.await(5, TimeUnit.SECONDS);
+
+                    String liveStream = "id: 2700\n"
+                            + "event: clip\n"
+                            + "data: " + v2ClipJson(crypto, 2700L, "cid-l1", "desktop", "live-suggestion-clip", null) + "\n\n"
+                            + "id: 2800\n"
+                            + "event: edit\n"
+                            + "data: " + v2ClipJson(crypto, 2800L, "cid-l2", "desktop", "local-edited-live", "local-edited-via-replay") + "\n\n";
+                    out.write(liveStream.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    streamFinished.countDown();
                     Thread.sleep(1000L);
-                } catch (InterruptedException ignored) {
+                } catch (Exception ignored) {
                 }
             });
             server.start();
@@ -443,26 +456,14 @@ public final class GboardWebClipboardEditSyncTest {
                 .create(app.getPackageName() + ".clipboard_content");
         InMemoryClipProvider.activeInstance = provider;
 
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
         JSONArray items = new JSONArray();
         // 1) Older clip -> inserted into history, NOT primary clip.
-        items.put(new JSONObject()
-                .put("ts_ms", 100L)
-                .put("source", "desktop")
-                .put("kind", "text")
-                .put("text", "older-batch-clip"));
+        items.put(v2ClipJson(crypto, 100L, "cid-b1", "desktop", "older-batch-clip", null));
         // 2) Edit of existing local row -> updates in-place, skips setPrimaryClip.
-        items.put(new JSONObject()
-                .put("ts_ms", 200L)
-                .put("source", "desktop")
-                .put("kind", "text")
-                .put("replaced_sha256", sha256Hex("old text"))
-                .put("text", "edited-in-place"));
+        items.put(v2ClipJson(crypto, 200L, "cid-b2", "desktop", "edited-in-place", "old text"));
         // 3) Newest clip -> applied via setPrimaryClip (suggestion strip).
-        items.put(new JSONObject()
-                .put("ts_ms", 300L)
-                .put("source", "desktop")
-                .put("kind", "text")
-                .put("text", "newest-strip-clip"));
+        items.put(v2ClipJson(crypto, 300L, "cid-b3", "desktop", "newest-strip-clip", null));
 
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         boolean applied = U32HubSyncClient.applySinceBatch(app, "phone", prefs, items);
@@ -493,13 +494,10 @@ public final class GboardWebClipboardEditSyncTest {
                 .create(app.getPackageName() + ".clipboard_content");
         InMemoryClipProvider.activeInstance = provider;
 
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
         JSONArray items = new JSONArray();
-        items.put(new JSONObject()
-                .put("ts_ms", 400L)
-                .put("source", "desktop")
-                .put("kind", "text")
-                .put("replaced_sha256", sha256Hex("before-remote-edit"))
-                .put("text", "after-remote-edit"));
+        items.put(v2ClipJson(
+                crypto, 400L, "cid-edit-only", "desktop", "after-remote-edit", "before-remote-edit"));
 
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         assertTrue(U32HubSyncClient.applySinceBatch(app, "phone", prefs, items));
@@ -529,48 +527,17 @@ public final class GboardWebClipboardEditSyncTest {
                 .create(app.getPackageName() + ".clipboard_content");
         InMemoryClipProvider.activeInstance = provider;
 
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
         JSONArray items = new JSONArray();
         // Pre-clear clip in same batch must be skipped (neither inserted nor set as primary).
-        items.put(new JSONObject()
-                .put("ts_ms", 1500L)
-                .put("source", "web")
-                .put("kind", "text")
-                .put("text", "pre-clear-ignored"));
-        // Native clear payload matching hub /clip/api/since format.
-        items.put(new JSONObject()
-                .put("ok", true)
-                .put("id", 0)
-                .put("sha256", "")
-                .put("text", "")
-                .put("kind", "clear")
-                .put("deleted", false)
-                .put("source", "web")
-                .put("ts_ms", 2000L));
-        // Redundant per-item delete tombstones emitted alongside clear at ts_ms=2000.
-        items.put(new JSONObject()
-                .put("id", 101)
-                .put("sha256", sha256Hex("old-unpinned-1"))
-                .put("text", "old-unpinned-1")
-                .put("kind", "delete")
-                .put("deleted", true)
-                .put("source", "web")
-                .put("ts_ms", 2000L)
-                .put("pinned", false));
-        items.put(new JSONObject()
-                .put("id", 102)
-                .put("sha256", sha256Hex("old-unpinned-2"))
-                .put("text", "old-unpinned-2")
-                .put("kind", "delete")
-                .put("deleted", true)
-                .put("source", "web")
-                .put("ts_ms", 2000L)
-                .put("pinned", false));
+        items.put(v2ClipJson(crypto, 1500L, "cid-pre-clear", "web", "pre-clear-ignored", null));
+        // Native v2 clear payload matching hub /clip/api/since format.
+        items.put(v2ClearJson(crypto, 2000L, "web"));
+        // Redundant per-item v2 delete tombstones emitted alongside clear at ts_ms=2000.
+        items.put(v2DeleteJson(crypto, 2000L, "web", "old-unpinned-1", false));
+        items.put(v2DeleteJson(crypto, 2000L, "web", "old-unpinned-2", false));
         // Newer clip created after clear must still be applied.
-        items.put(new JSONObject()
-                .put("ts_ms", 2600L)
-                .put("source", "desktop")
-                .put("kind", "text")
-                .put("text", "post-clear-new"));
+        items.put(v2ClipJson(crypto, 2600L, "cid-post-clear", "desktop", "post-clear-new", null));
 
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         boolean applied = U32HubSyncClient.applySinceBatch(app, "phone", prefs, items);
@@ -625,6 +592,7 @@ public final class GboardWebClipboardEditSyncTest {
         CountDownLatch releasePostClearDelete = new CountDownLatch(1);
         CountDownLatch streamFinished = new CountDownLatch(1);
 
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
         server = new TestHttpServer();
         server.route("/clip/api/delete", (req, out) -> {
             outboundDeleteCalls.incrementAndGet();
@@ -639,15 +607,13 @@ public final class GboardWebClipboardEditSyncTest {
                     + "data: {\"server_ts_ms\":1000,\"replay_count\":0}\n\n"
                     + "id: 3000\n"
                     + "event: clear\n"
-                    + "data: {\"ok\":true,\"id\":0,\"kind\":\"clear\",\"source\":\"web\",\"ts_ms\":3000,\"deleted\":2}\n\n"
+                    + "data: " + v2ClearJson(crypto, 3000L, "web") + "\n\n"
                     + "id: 3000\n"
                     + "event: delete\n"
-                    + "data: {\"id\":101,\"sha256\":\"" + sha256Hex("unpinned-a")
-                    + "\",\"text\":\"unpinned-a\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":3000,\"pinned\":false}\n\n"
+                    + "data: " + v2DeleteJson(crypto, 3000L, "web", "unpinned-a", false) + "\n\n"
                     + "id: 3000\n"
                     + "event: delete\n"
-                    + "data: {\"id\":102,\"sha256\":\"" + sha256Hex("unpinned-b")
-                    + "\",\"text\":\"unpinned-b\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":3000,\"pinned\":false}\n\n";
+                    + "data: " + v2DeleteJson(crypto, 3000L, "web", "unpinned-b", false) + "\n\n";
             out.write(initialLive.getBytes(StandardCharsets.UTF_8));
             out.flush();
 
@@ -655,8 +621,7 @@ public final class GboardWebClipboardEditSyncTest {
 
             String postClearDelete = "id: 3600\n"
                     + "event: delete\n"
-                    + "data: {\"id\":103,\"sha256\":\"" + sha256Hex("post-clear-stay")
-                    + "\",\"text\":\"post-clear-stay\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":3600,\"pinned\":false}\n\n";
+                    + "data: " + v2DeleteJson(crypto, 3600L, "web", "post-clear-stay", false) + "\n\n";
             out.write(postClearDelete.getBytes(StandardCharsets.UTF_8));
             out.flush();
             streamFinished.countDown();
@@ -738,29 +703,29 @@ public final class GboardWebClipboardEditSyncTest {
         cm.addPrimaryClipChangedListener(listener);
 
         try {
+            U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(TEST_E2EE_KEY);
             server = new TestHttpServer();
             server.route("/clip/api/events", (req, out) -> {
-                String replayStream = "HTTP/1.1 200 OK\r\n"
-                        + "Content-Type: text/event-stream\r\n"
-                        + "Connection: close\r\n\r\n"
-                        + "id: 4000\n"
-                        + "event: ready\n"
-                        + "data: {\"server_ts_ms\":4200,\"replay_count\":3}\n\n"
-                        + "id: 4000\n"
-                        + "event: clear\n"
-                        + "data: {\"ok\":true,\"id\":0,\"sha256\":\"\",\"text\":\"\",\"kind\":\"clear\",\"deleted\":false,\"source\":\"web\",\"ts_ms\":4000}\n\n"
-                        + "id: 4000\n"
-                        + "event: delete\n"
-                        + "data: {\"id\":201,\"sha256\":\"" + sha256Hex("replay-old")
-                        + "\",\"text\":\"replay-old\",\"kind\":\"delete\",\"deleted\":true,\"source\":\"web\",\"ts_ms\":4000,\"pinned\":false}\n\n"
-                        + "id: 4200\n"
-                        + "event: clip\n"
-                        + "data: {\"ts_ms\":4200,\"source\":\"desktop\",\"kind\":\"text\",\"text\":\"replay-after-clear\"}\n\n";
-                out.write(replayStream.getBytes(StandardCharsets.UTF_8));
-                out.flush();
                 try {
+                    String replayStream = "HTTP/1.1 200 OK\r\n"
+                            + "Content-Type: text/event-stream\r\n"
+                            + "Connection: close\r\n\r\n"
+                            + "id: 4000\n"
+                            + "event: ready\n"
+                            + "data: {\"server_ts_ms\":4200,\"replay_count\":3}\n\n"
+                            + "id: 4000\n"
+                            + "event: clear\n"
+                            + "data: " + v2ClearJson(crypto, 4000L, "web") + "\n\n"
+                            + "id: 4000\n"
+                            + "event: delete\n"
+                            + "data: " + v2DeleteJson(crypto, 4000L, "web", "replay-old", false) + "\n\n"
+                            + "id: 4200\n"
+                            + "event: clip\n"
+                            + "data: " + v2ClipJson(crypto, 4200L, "cid-replay-after", "desktop", "replay-after-clear", null) + "\n\n";
+                    out.write(replayStream.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
                     Thread.sleep(1000L);
-                } catch (InterruptedException ignored) {
+                } catch (Exception ignored) {
                 }
             });
             server.start();
@@ -887,6 +852,53 @@ public final class GboardWebClipboardEditSyncTest {
         WebClipboardPreferences.setHubUrl(prefs, url);
         WebClipboardPreferences.setHubToken(prefs, "tok");
         WebClipboardPreferences.setHubDevice(prefs, "phone");
+        WebClipboardPreferences.setHubE2eeKey(prefs, TEST_E2EE_KEY);
+    }
+
+    private static JSONObject v2ClipJson(
+            U32ClipCrypto crypto,
+            long tsMs,
+            String clientId,
+            String source,
+            String text,
+            String replacedOldText) throws Exception {
+        JSONObject obj = new JSONObject()
+                .put("ts_ms", tsMs)
+                .put("client_id", clientId)
+                .put("kfp", crypto.getKfp())
+                .put("kind", "text")
+                .put("sender_tag", crypto.senderTag(source))
+                .put("ct", crypto.encryptClipPayload(
+                        clientId, "text", text, "", source, "", "", "", "", 0));
+        if (replacedOldText != null) {
+            obj.put("replaced_tag", crypto.dedupeTagText(replacedOldText));
+        }
+        return obj;
+    }
+
+    private static JSONObject v2DeleteJson(
+            U32ClipCrypto crypto,
+            long tsMs,
+            String source,
+            String text,
+            boolean pinned) throws Exception {
+        return new JSONObject()
+                .put("ts_ms", tsMs)
+                .put("kind", "delete")
+                .put("deleted", true)
+                .put("pinned", pinned)
+                .put("sender_tag", crypto.senderTag(source))
+                .put("dedupe_tag", crypto.dedupeTagText(text));
+    }
+
+    private static JSONObject v2ClearJson(
+            U32ClipCrypto crypto,
+            long tsMs,
+            String source) throws Exception {
+        return new JSONObject()
+                .put("ts_ms", tsMs)
+                .put("kind", "clear")
+                .put("sender_tag", crypto.senderTag(source));
     }
 
     private static void sendJson(OutputStream out, int status, String json) throws IOException {
