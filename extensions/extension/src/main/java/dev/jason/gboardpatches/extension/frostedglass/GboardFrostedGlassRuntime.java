@@ -288,6 +288,7 @@ public final class GboardFrostedGlassRuntime {
         state.paddingRelayoutDepth = 0;
         state.lockedImeHeight = -1;
         state.lockedContentHeight = -1;
+        state.imeLayoutSettled = false;
         state.preDrawTree = null;
         state.preDrawObserver = null;
         state.decorLayoutObserverInstalled = false;
@@ -1976,6 +1977,10 @@ public final class GboardFrostedGlassRuntime {
         // InputView content height (excludes padding) at the last lock — detects real
         // candidate/composition size changes that should update the locked frame.
         int lockedContentHeight = -1;
+        // False until InputView has measured at or below lockedImeHeight after a lock.
+        // Prevents a stale pre-relayout tall measure from looking like content growth
+        // (padding shrinks first; height catches up on the next layout pass).
+        boolean imeLayoutSettled;
         View gpuKeepAliveView;
         boolean gpuSurfaceReady;
         Runnable gpuKeepAliveTick;
@@ -2237,11 +2242,13 @@ public final class GboardFrostedGlassRuntime {
 
     private static void lockImeHeight(Window window, State state, int heightPx) {
         if (window == null || state == null || heightPx < MIN_LOCKABLE_IME_HEIGHT_PX) return;
+        if (state.lockedImeHeight != heightPx) state.imeLayoutSettled = false;
         state.lockedImeHeight = heightPx;
         try {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, heightPx);
         } catch (Throwable ignored) {
             state.lockedImeHeight = -1;
+            state.imeLayoutSettled = false;
         }
     }
 
@@ -2250,6 +2257,7 @@ public final class GboardFrostedGlassRuntime {
         boolean hadLock = state.lockedImeHeight > 0;
         state.lockedImeHeight = -1;
         state.lockedContentHeight = -1;
+        state.imeLayoutSettled = false;
         if (!hadLock || window == null) return;
         try {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
@@ -2291,21 +2299,31 @@ public final class GboardFrostedGlassRuntime {
             reassertLockedImeHeight(window, state);
             return;
         }
-        int contentHeight = Math.max(0,
-                measured - inputView.getPaddingTop() - inputView.getPaddingBottom());
-        if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight
-                && state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX) {
-            int delta = contentHeight - state.lockedContentHeight;
-            state.lockedContentHeight = contentHeight;
-            lockImeHeight(window, state,
-                    Math.max(MIN_LOCKABLE_IME_HEIGHT_PX, state.lockedImeHeight + delta));
-            return;
-        }
-        state.lockedContentHeight = contentHeight;
         if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX) {
+            if (measured <= state.lockedImeHeight) {
+                state.imeLayoutSettled = true;
+            } else if (!state.imeLayoutSettled) {
+                // Padding already scaled but layout has not shrunk yet — do not treat the
+                // leftover tall measure as candidate/content growth that inflates the lock.
+                reassertLockedImeHeight(window, state);
+                return;
+            }
+            int contentHeight = Math.max(0,
+                    measured - inputView.getPaddingTop() - inputView.getPaddingBottom());
+            if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight) {
+                int delta = contentHeight - state.lockedContentHeight;
+                state.lockedContentHeight = contentHeight;
+                lockImeHeight(window, state,
+                        Math.max(MIN_LOCKABLE_IME_HEIGHT_PX, state.lockedImeHeight + delta));
+                return;
+            }
+            state.lockedContentHeight = contentHeight;
             reassertLockedImeHeight(window, state);
             return;
         }
+        int contentHeight = Math.max(0,
+                measured - inputView.getPaddingTop() - inputView.getPaddingBottom());
+        state.lockedContentHeight = contentHeight;
         int frameHeight = decor.getHeight();
         if (frameHeight < MIN_LOCKABLE_IME_HEIGHT_PX) {
             frameHeight = measured;
