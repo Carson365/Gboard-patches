@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T05:40:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.19)\n\nEmergency fix after `v4.7.0-u32.18` oscillated and could make the keyboard disappear:\n\n* **No mid-layout window reassert**: u32.18 called `setLayout` from decor `OnLayoutChange`, fighting Gboard WRAP_CONTENT and bouncing height.\n* **No lock ratchet on padding rewrite**: stock padding + stale measure was misread as content shrink and walked the lock down until the IME vanished.\n* **Keep sticky inset clamp**: app-facing coverage clamp remains; still no InputView height pin.\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.19/patches-4.7.0-u32.19.mpp",
+  "created_at": "2026-12-10T06:30:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.20)\n\nGemini content jump after u32.19 (keyboard stable again):\n\n* **API 14+ Type.ime() is the window frame**: contentTopInsets clamp only shrank the IME source on Android 13; Gemini still saw WRAP_CONTENT flashes.\n* **Attrs-based window height hold**: restore locked pixel height when LayoutParams drift to WRAP_CONTENT — not the u32.18 decorHeight>coverage loop.\n* **Still no InputView height pin.**\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.20/patches-4.7.0-u32.20.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.19"
+  "version": "4.7.0-u32.20"
 }
