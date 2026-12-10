@@ -40,6 +40,31 @@ public final class GboardFrostedGlassBottomPaddingTest {
         assertEquals(0, GboardFrostedGlassRuntime.scaleNavPaddingBottom(0, 40));
     }
 
+    @Test public void filterInputViewBottomPaddingScalesStockBeforeLayout() throws Exception {
+        // GBO-29: stock writes must become scaled before requestLayout / measure.
+        try (Fixture f = new Fixture()) {
+            f.setNavPaddingPercent(40);
+            // Bind InputView → window/state the same way apply does before filter runs.
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            // Already-scaled write must not ratchet stock down (would become scale(40,40)=16).
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 40));
+            assertEquals(40, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            assertEquals(100, f.stockBottom());
+        }
+    }
+
+    @Test public void filterInputViewBottomPaddingPassesThroughAtFullPercent() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setNavPaddingPercent(100);
+            f.applyPadding();
+            assertEquals(100, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 100));
+            assertEquals(73, GboardFrostedGlassRuntime.filterInputViewBottomPadding(f.input, 73));
+        }
+    }
+
     @Test public void imeHeightDeltaTracksPaddingShortfall() {
         assertEquals(60, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(100, 40));
         assertEquals(0, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(40, 40));

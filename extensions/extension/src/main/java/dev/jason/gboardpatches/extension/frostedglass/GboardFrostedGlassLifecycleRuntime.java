@@ -27,6 +27,19 @@ public final class GboardFrostedGlassLifecycleRuntime {
             GboardFrostedGlassRuntime.afterComputeInsets(service, insets);
         } catch (Throwable ignored) { /* Stock insets stay in effect. */ }
     }
+
+    /**
+     * InputView.setPadding / setPaddingRelative entry: scale stock bottom padding before
+     * {@code requestLayout} so measure never sees the tall interim (API 14+ Type.ime flash).
+     */
+    public static int filterInputViewBottomPadding(Object inputView, int bottom) {
+        if (!supported()) return bottom;
+        try {
+            return GboardFrostedGlassRuntime.filterInputViewBottomPadding(inputView, bottom);
+        } catch (Throwable ignored) {
+            return bottom;
+        }
+    }
     public static void onInputViewStarted(Object receiver) {
         if (!supported()) return;
         try {

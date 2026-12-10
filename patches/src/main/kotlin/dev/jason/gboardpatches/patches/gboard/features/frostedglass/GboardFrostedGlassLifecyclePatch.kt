@@ -45,6 +45,7 @@ internal val gboardFrostedGlassLifecyclePatch = bytecodePatch(description = "在
             }
         }
         mutableClass(onConfigureWindow.ownerDescriptor).installComputeInsetsClamp()
+        mutableClass(INPUT_VIEW_CLASS).installInputViewPaddingFilter()
         val nav = applyNavBar.resolve(this)
         check(nav.accessFlags and AccessFlags.STATIC.value == 0 && nav.returnType == "V"
             && nav.parameterTypes == listOf("Landroid/view/Window;", modelType))
@@ -93,8 +94,73 @@ internal fun MutableClass.installComputeInsetsClamp() {
     )
 }
 
+/**
+ * Scale stock InputView bottom padding at write time so measure/layout never see the tall
+ * interim that flashes Type.ime() to Gemini on API 14+.
+ */
+internal fun MutableClass.installInputViewPaddingFilter() {
+    installPaddingFilterOverride(
+        name = SET_PADDING_NAME,
+        parameterTypes = listOf("I", "I", "I", "I"),
+    )
+    installPaddingFilterOverride(
+        name = SET_PADDING_RELATIVE_NAME,
+        parameterTypes = listOf("I", "I", "I", "I"),
+    )
+}
+
+private fun MutableClass.installPaddingFilterOverride(
+    name: String,
+    parameterTypes: List<String>,
+) {
+    val existing = methods.singleOrNull { method ->
+        method.name == name
+            && method.parameterTypes == parameterTypes
+            && method.returnType == "V"
+    }
+    val filterInvoke = RuntimeCallEmitter.invoke(
+        RuntimeCallId.FROSTED_GLASS_RUNTIME_FILTER_INPUT_VIEW_BOTTOM_PADDING,
+        "p0, p4",
+    )
+    if (existing != null) {
+        val implementation = existing.implementation
+            ?: error("$type->$name has no implementation")
+        val abi = RuntimeAbiCatalog.abi(
+            RuntimeCallId.FROSTED_GLASS_RUNTIME_FILTER_INPUT_VIEW_BOTTOM_PADDING,
+        )
+        val instructions = implementation.instructions
+        if (instructions.any { it.isMethodReference(abi.reference) }) return
+        existing.addInstructions(
+            0,
+            """
+                $filterInvoke
+                move-result p4
+            """.trimIndent(),
+        )
+        return
+    }
+    val superType = superclass
+    addHelperMethodIfMissing(
+        name = name,
+        parameterTypes = parameterTypes,
+        returnType = "V",
+        accessFlags = AccessFlags.PUBLIC.value,
+        registerCount = 6,
+        body = """
+            $filterInvoke
+            move-result p4
+            invoke-super {p0, p1, p2, p3, p4}, $superType->$name(IIII)V
+            return-void
+        """,
+    )
+}
+
 private const val COMPUTE_INSETS_NAME = "onComputeInsets"
 private const val COMPUTE_INSETS_TYPE = "Landroid/inputmethodservice/InputMethodService\$Insets;"
+private const val INPUT_VIEW_CLASS =
+    "Lcom/google/android/libraries/inputmethod/inputview/InputView;"
+private const val SET_PADDING_NAME = "setPadding"
+private const val SET_PADDING_RELATIVE_NAME = "setPaddingRelative"
 
 /** Replaces the applied model at entry and lets the runtime re-style the Window at exit. */
 internal fun MutableMethod.applySeamlessNavBarDelegates(
