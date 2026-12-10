@@ -316,6 +316,6 @@ final class GboardSettingsSearchIndexData {
             {49, R.string.gboard_flag_store_replacement_title, 0, 1},
             {49, R.string.gboard_flag_store_replacement_export_file, R.string.gboard_flag_store_replacement_file_missing, 0},
             {49, R.string.gboard_flag_store_replacement_choose_title, 0, 0},
-            {50, R.string.gboard_patches_developer_options_title, R.string.gboard_patches_developer_options_summary, 1}
+            {50, R.string.gboard_patches_developer_options_title, R.string.gboard_patches_developer_options_summary, 1},
     };
 }
