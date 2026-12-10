@@ -97,6 +97,7 @@ internal fun MutableClass.installComputeInsetsClamp() {
 /**
  * Scale stock InputView bottom padding at write time so measure/layout never see the tall
  * interim that flashes Type.ime() to Gemini on API 14+.
+ * Runtime (u32.22): always share one stock snapshot with apply — no orphan/re-seed ratchet.
  */
 internal fun MutableClass.installInputViewPaddingFilter() {
     installPaddingFilterOverride(
