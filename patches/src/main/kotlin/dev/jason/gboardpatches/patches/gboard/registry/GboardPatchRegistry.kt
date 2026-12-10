@@ -61,6 +61,8 @@ import dev.jason.gboardpatches.patches.gboard.features.featureflags.gboardKeySha
 import dev.jason.gboardpatches.patches.gboard.features.featureflags.gboardKeyShapeSelectionFlagValuePatch
 import dev.jason.gboardpatches.patches.gboard.features.lanftp.gboardLanFtpFeatureMarkerPatch
 import dev.jason.gboardpatches.patches.gboard.features.lanftp.gboardLanFtpManifestPatch
+import dev.jason.gboardpatches.patches.gboard.features.hidecollapsechevron.gboardHideCollapseChevronFeatureMarkerPatch
+import dev.jason.gboardpatches.patches.gboard.features.hidecollapsechevron.gboardHideCollapseChevronLifecyclePatch
 import dev.jason.gboardpatches.patches.gboard.features.hidelongpressaccents.gboardHideLongPressAccentsFeatureMarkerPatch
 import dev.jason.gboardpatches.patches.gboard.features.hidelongpressaccents.gboardHideLongPressAccentsSoftKeyPatch
 import dev.jason.gboardpatches.patches.gboard.features.latinglobe.gboardLatinGlobeKeyIgnoreIntervalBytecodePatch
@@ -181,6 +183,23 @@ val gboardEnglishQwertySlideUppercaseTogglePatch = gboardPublicResourcePatch(
         gboardAboutPageResourcePatch,
         gboardPatchesSettingsPatch,
         gboardEnglishUppercaseToggleFeatureMarkerPatch,
+    )
+}
+
+@Suppress("unused")
+val gboardHideCollapseChevronPatch = gboardPublicResourcePatch(
+    featureId = "hide_collapse_chevron",
+    name = "Hide Collapse Chevron",
+    description = "隱藏 Gboard 手勢導覽列中的收合鍵盤箭頭（可選隱藏整個 IME 導覽列）\n" +
+        "Hide Gboard's IME collapse chevron on gestural navigation, with an optional full IME nav bar hide.",
+    default = true,
+) {
+    compatibleWith(COMPATIBILITY_GBOARD)
+
+    dependsOn(
+        gboardPatchesSettingsPatch,
+        gboardHideCollapseChevronFeatureMarkerPatch,
+        gboardHideCollapseChevronLifecyclePatch,
     )
 }
 
@@ -963,6 +982,7 @@ object GboardPublishedPatchCatalog {
     val morpheRegistrations: Set<Patch> = linkedSetOf(
         gboardZhuyinSlideInputPatch,
         gboardEnglishQwertySlideUppercaseTogglePatch,
+        gboardHideCollapseChevronPatch,
         gboardHideLongPressAccentsPatch,
         gboardLongPressQuickActionsPatch,
         gboardSpacebarLogoPatch,
