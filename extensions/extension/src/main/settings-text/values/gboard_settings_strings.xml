@@ -951,6 +951,16 @@
     <string name="gboard_patches_swipe_dismiss_section">General</string>
     <string name="gboard_patches_swipe_dismiss_enabled_title">Enable swipe down to dismiss</string>
     <string name="gboard_patches_swipe_dismiss_enabled_summary">Only swipes starting in the keyboard header can close the keyboard.</string>
+    <string name="gboard_patches_hide_collapse_chevron_title">Hide Collapse Chevron</string>
+    <string name="gboard_patches_hide_collapse_chevron_summary">Hide Gboard\'s IME collapse chevron on gestural navigation, without changing keyboard docking.</string>
+    <string name="gboard_patches_hide_collapse_chevron_section">General</string>
+    <string name="gboard_patches_hide_collapse_chevron_enabled_title">Hide collapse chevron</string>
+    <string name="gboard_patches_hide_collapse_chevron_enabled_summary">Hide the framework collapse control rendered inside Gboard\'s window.</string>
+    <string name="gboard_patches_hide_collapse_chevron_mode_title">Hide mode</string>
+    <string name="gboard_patches_hide_collapse_chevron_mode_summary">Choose whether to hide only the back chevron or the full IME navigation bar.</string>
+    <string name="gboard_patches_hide_collapse_chevron_mode_hide_back">Hide chevron only</string>
+    <string name="gboard_patches_hide_collapse_chevron_mode_hide_bar">Hide full IME nav bar</string>
+    <string name="gboard_patches_hide_collapse_chevron_mode_dialog_title">Hide mode</string>
     <string name="gboard_patches_custom_theme_title">Custom themes</string>
     <string name="gboard_patches_custom_theme_summary">Import custom ZIP themes or choose beautiful themes from Rboard.</string>
     <string name="gboard_patches_custom_theme_activity_title">Custom themes</string>
