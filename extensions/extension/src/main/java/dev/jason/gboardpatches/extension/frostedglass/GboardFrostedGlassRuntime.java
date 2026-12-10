@@ -76,6 +76,9 @@ public final class GboardFrostedGlassRuntime {
     // Gboard paints its own strip in InputView from this SDK; below it the strip is the
     // system-drawn Window navigation color (ewx.ak and rra.f share this gate).
     private static final int STOCK_STRIP_SDK = 36;
+    // Refuse to lock the IME window (or clamp insets) below this — an early
+    // pre-layout lock crushed the keyboard on u32.16.
+    private static final int MIN_LOCKABLE_IME_HEIGHT_PX = 120;
     private static final int OPAQUE = 255;
     private static final Map<Window, State> STATES = new WeakHashMap<>();
     private static final Map<Window, Boolean> CONFIGURED_EXCLUSIONS = new WeakHashMap<>();
@@ -284,7 +287,6 @@ public final class GboardFrostedGlassRuntime {
         state.paddingRelayoutPending = false;
         state.paddingRelayoutDepth = 0;
         state.lockedImeHeight = -1;
-        state.lockedInputViewHeight = -1;
         state.lockedContentHeight = -1;
         state.preDrawTree = null;
         state.preDrawObserver = null;
@@ -502,7 +504,8 @@ public final class GboardFrostedGlassRuntime {
             // Prefer the locked scaled IME height when bottom padding is reduced. Forcing
             // WRAP_CONTENT here lets a stock-padding rewrite grow the frame and jump apps
             // before pre-draw can correct padding.
-            if (state.lockedImeHeight > 0 && state.navPaddingPercent < 100) {
+            if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
+                    && state.navPaddingPercent < 100) {
                 window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, state.lockedImeHeight);
             } else {
                 window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
@@ -1666,38 +1669,8 @@ public final class GboardFrostedGlassRuntime {
         if (!state.originalLayouts.containsKey(view)) {
             state.originalLayouts.put(view, new LayoutSnapshot(view));
         }
-        // When bottom padding is scaled, keep InputView / inputArea at the pinned height.
-        // Forcing WRAP_CONTENT here would let a stock-padding rewrite grow mInputFrame and
-        // flash a taller onComputeInsets value to apps despite the window height lock.
-        if (state.navPaddingPercent < 100 && state.lockedInputViewHeight > 0
-                && isInputFrameView(view)) {
-            return pinViewHeight(view, state, state.lockedInputViewHeight);
-        }
         boolean changed = params.height != ViewGroup.LayoutParams.WRAP_CONTENT;
         params.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-        if (params instanceof android.widget.FrameLayout.LayoutParams frame) {
-            changed |= frame.gravity != Gravity.BOTTOM;
-            frame.gravity = Gravity.BOTTOM;
-        }
-        if (changed) view.setLayoutParams(params);
-        return changed;
-    }
-
-    private static boolean isInputFrameView(View view) {
-        if (view == null) return false;
-        if (view.getId() == android.R.id.inputArea) return true;
-        return "com.google.android.libraries.inputmethod.inputview.InputView"
-                .equals(view.getClass().getName());
-    }
-
-    private static boolean pinViewHeight(View view, State state, int heightPx) {
-        ViewGroup.LayoutParams params = view.getLayoutParams();
-        if (params == null || heightPx <= 0) return false;
-        if (!state.originalLayouts.containsKey(view)) {
-            state.originalLayouts.put(view, new LayoutSnapshot(view));
-        }
-        boolean changed = params.height != heightPx;
-        params.height = heightPx;
         if (params instanceof android.widget.FrameLayout.LayoutParams frame) {
             changed |= frame.gravity != Gravity.BOTTOM;
             frame.gravity = Gravity.BOTTOM;
@@ -1996,11 +1969,10 @@ public final class GboardFrostedGlassRuntime {
         boolean paddingRelayoutPending;
         int paddingRelayoutDepth;
         // Pixel IME window height while bottom padding is scaled. -1 = unlocked WRAP_CONTENT.
-        // Kept in lockstep with padding, but apps ultimately size from onComputeInsets.
+        // Apps ultimately size from onComputeInsets; this lock + clamp keep that stable.
+        // Never pin InputView/inputArea height — an early lock before layout can crush the
+        // keyboard to padding-sized pixels and make it appear gone (u32.16 regression).
         int lockedImeHeight = -1;
-        // Pinned InputView / inputArea height so mInputFrame.top cannot move when Gboard
-        // rewrites stock padding inside a locked (or briefly unlocked) window.
-        int lockedInputViewHeight = -1;
         // InputView content height (excludes padding) at the last lock — detects real
         // candidate/composition size changes that should update the locked frame.
         int lockedContentHeight = -1;
@@ -2147,7 +2119,7 @@ public final class GboardFrostedGlassRuntime {
     /** Visible for tests. */
     static void clampInsetsForState(Window window, State state, InputMethodService.Insets out) {
         if (window == null || state == null || out == null
-                || state.navPaddingPercent >= 100 || state.lockedImeHeight <= 0) {
+                || state.navPaddingPercent >= 100 || state.lockedImeHeight < MIN_LOCKABLE_IME_HEIGHT_PX) {
             return;
         }
         View decor = window.getDecorView();
@@ -2156,7 +2128,9 @@ public final class GboardFrostedGlassRuntime {
             WindowManager.LayoutParams attrs = window.getAttributes();
             if (attrs != null && attrs.height > 0) decorHeight = attrs.height;
         }
-        if (decorHeight <= 0) return;
+        if (decorHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
+        // Never clamp to a coverage taller than the decor or to a near-zero strip.
+        if (state.lockedImeHeight > decorHeight) return;
         out.contentTopInsets = clampedContentTopInsets(
                 decorHeight, state.lockedImeHeight, out.contentTopInsets);
         out.visibleTopInsets = clampedContentTopInsets(
@@ -2195,78 +2169,60 @@ public final class GboardFrostedGlassRuntime {
         snap.lastAppliedBottom = targetBottom;
         if (curBottom != targetBottom) {
             int paddingDelta = imeHeightDeltaForPadding(curBottom, targetBottom);
-            // Content against the padding that is currently applied (stock rewrite or scaled).
-            int contentNow = Math.max(0,
-                    inputView.getHeight() - inputView.getPaddingTop() - curBottom);
+            int measuredHeight = inputView.getHeight();
+            int contentNow = measuredHeight > 0
+                    ? Math.max(0, measuredHeight - inputView.getPaddingTop() - curBottom)
+                    : -1;
             inputView.setPadding(
                     inputView.getPaddingLeft(),
                     inputView.getPaddingTop(),
                     inputView.getPaddingRight(),
                     targetBottom);
-            // Nav-strip overlays and target discovery key off InputView padding geometry.
             state.structureDirty = true;
-            // Pin InputView + window to the scaled frame before the next inset dispatch.
-            // Never unlock to WRAP_CONTENT here — that is what let apps see a stock flash
-            // after the u32.15 window-only lock.
-            pinScaledFrameHeights(window, inputView, state, contentNow, targetBottom, paddingDelta);
-            // Ask the next pre-draw to cancel so layout adopts the scaled inset before draw.
+            // Only lock the window after a real measure. Pinning InputView / locking from
+            // height==0 crushed the IME to padding-sized pixels (keyboard "gone" on u32.16).
+            syncImeHeightWithPaddingDelta(window, state, paddingDelta, contentNow);
             state.paddingRelayoutPending = true;
             return true;
         }
-        reassertLockedFrameHeights(window, inputView, state);
+        reassertLockedImeHeight(window, state);
         return false;
     }
 
     /**
-     * Locks window + InputView heights to the scaled padding frame. Updates the content
-     * baseline when a rewrite accompanies a real size change; never drops to WRAP_CONTENT.
+     * When bottom padding changes under an unlocked WRAP_CONTENT window, move the window
+     * height by the same delta and lock it — but only once we have a plausible measured
+     * frame. When already locked, re-assert (never WRAP_CONTENT-unlock).
      */
-    private static void pinScaledFrameHeights(Window window, View inputView, State state,
-            int contentNow, int targetBottom, int paddingDelta) {
-        int priorContent = state.lockedContentHeight;
-        state.lockedContentHeight = contentNow;
-        int targetInputHeight = Math.max(1, contentNow + targetBottom);
-        state.lockedInputViewHeight = targetInputHeight;
-        pinViewHeight(inputView, state, targetInputHeight);
-        View decor = window != null ? window.getDecorView() : null;
-        View inputArea = decor != null ? decor.findViewById(android.R.id.inputArea) : null;
-        if (inputArea != null && inputArea != inputView) {
-            pinViewHeight(inputArea, state, targetInputHeight);
-        }
-        if (state.lockedImeHeight > 0) {
-            if (priorContent >= 0 && contentNow != priorContent) {
-                // Real content resize under the rewrite — move the window pin by the delta.
+    private static void syncImeHeightWithPaddingDelta(Window window, State state,
+            int paddingDelta, int contentNow) {
+        if (window == null) return;
+        if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX) {
+            if (contentNow >= 0 && state.lockedContentHeight >= 0
+                    && contentNow != state.lockedContentHeight) {
+                int delta = contentNow - state.lockedContentHeight;
+                state.lockedContentHeight = contentNow;
                 lockImeHeight(window, state,
-                        Math.max(1, state.lockedImeHeight + (contentNow - priorContent)));
+                        Math.max(MIN_LOCKABLE_IME_HEIGHT_PX, state.lockedImeHeight + delta));
             } else {
-                // Padding-only: keep the existing window lock (apps also clamped via insets).
+                if (contentNow >= 0) state.lockedContentHeight = contentNow;
                 reassertLockedImeHeight(window, state);
             }
             return;
         }
+        if (paddingDelta == 0) return;
+        View decor = window.getDecorView();
         int currentHeight = decor != null ? decor.getHeight() : 0;
-        if (currentHeight <= 0) currentHeight = inputView.getHeight();
-        int targetWindow = currentHeight > 0
-                ? Math.max(1, currentHeight - paddingDelta)
-                : targetInputHeight;
-        lockImeHeight(window, state, targetWindow);
-    }
-
-    private static void reassertLockedFrameHeights(Window window, View inputView, State state) {
-        if (state == null || state.navPaddingPercent >= 100) return;
-        if (state.lockedInputViewHeight > 0 && inputView != null) {
-            pinViewHeight(inputView, state, state.lockedInputViewHeight);
-            View decor = window != null ? window.getDecorView() : null;
-            View inputArea = decor != null ? decor.findViewById(android.R.id.inputArea) : null;
-            if (inputArea != null && inputArea != inputView) {
-                pinViewHeight(inputArea, state, state.lockedInputViewHeight);
-            }
-        }
-        reassertLockedImeHeight(window, state);
+        if (currentHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
+        int targetHeight = currentHeight - paddingDelta;
+        if (targetHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
+        if (contentNow >= 0) state.lockedContentHeight = contentNow;
+        lockImeHeight(window, state, targetHeight);
     }
 
     private static void reassertLockedImeHeight(Window window, State state) {
-        if (window == null || state == null || state.lockedImeHeight <= 0
+        if (window == null || state == null
+                || state.lockedImeHeight < MIN_LOCKABLE_IME_HEIGHT_PX
                 || state.navPaddingPercent >= 100) {
             return;
         }
@@ -2280,7 +2236,7 @@ public final class GboardFrostedGlassRuntime {
     }
 
     private static void lockImeHeight(Window window, State state, int heightPx) {
-        if (window == null || state == null || heightPx <= 0) return;
+        if (window == null || state == null || heightPx < MIN_LOCKABLE_IME_HEIGHT_PX) return;
         state.lockedImeHeight = heightPx;
         try {
             window.setLayout(WindowManager.LayoutParams.MATCH_PARENT, heightPx);
@@ -2291,9 +2247,8 @@ public final class GboardFrostedGlassRuntime {
 
     private static void unlockImeHeight(Window window, State state) {
         if (state == null) return;
-        boolean hadLock = state.lockedImeHeight > 0 || state.lockedInputViewHeight > 0;
+        boolean hadLock = state.lockedImeHeight > 0;
         state.lockedImeHeight = -1;
-        state.lockedInputViewHeight = -1;
         state.lockedContentHeight = -1;
         if (!hadLock || window == null) return;
         try {
@@ -2305,9 +2260,8 @@ public final class GboardFrostedGlassRuntime {
     }
 
     /**
-     * After a stable scaled-padding frame, pin window + InputView heights. Real content
-     * resizes update the pins in place — never unlock to WRAP_CONTENT (that flashed stock
-     * insets to apps in u32.15).
+     * After a stable scaled-padding frame, pin the IME window height. Real content resizes
+     * update the pin in place — never unlock to WRAP_CONTENT, and never pin InputView.
      */
     private static void reconcileLockedImeHeight(Window window, State state) {
         if (window == null || state == null || state.navPaddingPercent >= 100) {
@@ -2329,53 +2283,35 @@ public final class GboardFrostedGlassRuntime {
             expectedScaled = scaleNavPaddingBottom(snap.stockBottom, state.navPaddingPercent);
         }
         if (snap != null && inputView.getPaddingBottom() != expectedScaled) {
-            reassertLockedFrameHeights(window, inputView, state);
+            reassertLockedImeHeight(window, state);
             return;
         }
-        // Prefer the InputView pin when present. getHeight() can still reflect a pre-pin /
-        // stock-tall measure until the next layout, which would look like a content change
-        // and re-arm paddingRelayoutPending (cancel loop / failed stable draw).
-        int frameForContent = state.lockedInputViewHeight > 0
-                ? state.lockedInputViewHeight
-                : inputView.getHeight();
+        int measured = inputView.getHeight();
+        if (measured < MIN_LOCKABLE_IME_HEIGHT_PX) {
+            reassertLockedImeHeight(window, state);
+            return;
+        }
         int contentHeight = Math.max(0,
-                frameForContent - inputView.getPaddingTop() - inputView.getPaddingBottom());
-        if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight) {
+                measured - inputView.getPaddingTop() - inputView.getPaddingBottom());
+        if (state.lockedContentHeight >= 0 && contentHeight != state.lockedContentHeight
+                && state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX) {
             int delta = contentHeight - state.lockedContentHeight;
             state.lockedContentHeight = contentHeight;
-            if (state.lockedInputViewHeight > 0) {
-                state.lockedInputViewHeight = Math.max(1, state.lockedInputViewHeight + delta);
-            } else {
-                state.lockedInputViewHeight = Math.max(1, contentHeight + expectedScaled);
-            }
-            if (state.lockedImeHeight > 0) {
-                state.lockedImeHeight = Math.max(1, state.lockedImeHeight + delta);
-            }
-            // Update pins in place — do not request another pre-draw cancel. Cancelling here
-            // prolonged the keyboard glitch (u32.13) and blocked a stable scaled draw.
-            reassertLockedFrameHeights(window, inputView, state);
+            lockImeHeight(window, state,
+                    Math.max(MIN_LOCKABLE_IME_HEIGHT_PX, state.lockedImeHeight + delta));
             return;
         }
         state.lockedContentHeight = contentHeight;
-        if (state.lockedInputViewHeight <= 0) {
-            int inputHeight = inputView.getHeight();
-            if (inputHeight > 0) state.lockedInputViewHeight = inputHeight;
-        }
-        if (state.lockedImeHeight > 0) {
-            reassertLockedFrameHeights(window, inputView, state);
+        if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX) {
+            reassertLockedImeHeight(window, state);
             return;
         }
         int frameHeight = decor.getHeight();
-        if (frameHeight <= 0) {
-            frameHeight = inputView.getHeight();
+        if (frameHeight < MIN_LOCKABLE_IME_HEIGHT_PX) {
+            frameHeight = measured;
         }
-        if (frameHeight <= 0) return;
-        if (state.lockedInputViewHeight <= 0) {
-            state.lockedInputViewHeight = inputView.getHeight() > 0
-                    ? inputView.getHeight() : frameHeight;
-        }
+        if (frameHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
         lockImeHeight(window, state, frameHeight);
-        reassertLockedFrameHeights(window, inputView, state);
     }
 
     private static void restoreInputPaddings(Window window, State state) {
