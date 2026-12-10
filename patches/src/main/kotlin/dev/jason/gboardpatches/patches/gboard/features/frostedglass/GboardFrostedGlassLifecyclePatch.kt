@@ -2,6 +2,7 @@ package dev.jason.gboardpatches.patches.gboard.features.frostedglass
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
 import app.morphe.patcher.patch.bytecodePatch
+import app.morphe.patcher.util.proxy.mutableTypes.MutableClass
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod.Companion.toMutable
 import com.android.tools.smali.dexlib2.immutable.ImmutableMethod
@@ -10,6 +11,7 @@ import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import dev.jason.gboardpatches.patches.gboard.shared.generated.GboardVersionBindings
+import dev.jason.gboardpatches.patches.gboard.shared.addHelperMethodIfMissing
 import dev.jason.gboardpatches.patches.gboard.shared.applyVoidExitLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.findMutableMethodOrThrow
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesExtensionCarrierPatch
@@ -42,6 +44,7 @@ internal val gboardFrostedGlassLifecyclePatch = bytecodePatch(description = "在
                 "Could not replace expanded $FROSTED_CONFIGURE_DESCRIPTOR"
             }
         }
+        mutableClass(onConfigureWindow.ownerDescriptor).installComputeInsetsClamp()
         val nav = applyNavBar.resolve(this)
         check(nav.accessFlags and AccessFlags.STATIC.value == 0 && nav.returnType == "V"
             && nav.parameterTypes == listOf("Landroid/view/Window;", modelType))
@@ -56,6 +59,42 @@ internal val gboardFrostedGlassLifecyclePatch = bytecodePatch(description = "在
         nav.applySeamlessNavBarDelegates(modelType)
     }
 }
+
+/**
+ * Apps size against {@code onComputeInsets} (InputView frame top), not Window
+ * {@code LayoutParams.height}. Clamp after stock IMS computation so a padding rewrite cannot
+ * publish a taller interim inset.
+ */
+internal fun MutableClass.installComputeInsetsClamp() {
+    val existing = methods.singleOrNull { method ->
+        method.name == COMPUTE_INSETS_NAME
+            && method.parameterTypes == listOf(COMPUTE_INSETS_TYPE)
+            && method.returnType == "V"
+    }
+    if (existing != null) {
+        existing.applyVoidExitLifecycleDelegate(
+            RuntimeCallId.FROSTED_GLASS_RUNTIME_AFTER_COMPUTE_INSETS,
+            "p0, p1",
+        )
+        return
+    }
+    val superType = superclass
+    addHelperMethodIfMissing(
+        name = COMPUTE_INSETS_NAME,
+        parameterTypes = listOf(COMPUTE_INSETS_TYPE),
+        returnType = "V",
+        accessFlags = AccessFlags.PUBLIC.value,
+        registerCount = 3,
+        body = """
+            invoke-super {p0, p1}, $superType->$COMPUTE_INSETS_NAME($COMPUTE_INSETS_TYPE)V
+            ${RuntimeCallEmitter.invoke(RuntimeCallId.FROSTED_GLASS_RUNTIME_AFTER_COMPUTE_INSETS, "p0, p1")}
+            return-void
+        """,
+    )
+}
+
+private const val COMPUTE_INSETS_NAME = "onComputeInsets"
+private const val COMPUTE_INSETS_TYPE = "Landroid/inputmethodservice/InputMethodService\$Insets;"
 
 /** Replaces the applied model at entry and lets the runtime re-style the Window at exit. */
 internal fun MutableMethod.applySeamlessNavBarDelegates(

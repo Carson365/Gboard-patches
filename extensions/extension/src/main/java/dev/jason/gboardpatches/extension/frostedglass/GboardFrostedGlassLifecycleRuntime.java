@@ -17,6 +17,16 @@ public final class GboardFrostedGlassLifecycleRuntime {
             GboardFrostedGlassRuntime.afterConfigureWindow(window, fullscreen, candidatesOnly);
         } catch (Throwable ignored) { /* Stock window configuration stays in effect. */ }
     }
+    /**
+     * After {@link android.inputmethodservice.InputMethodService#onComputeInsets}, clamp the
+     * reported content/visible tops so apps never observe a stock-padding interim height.
+     */
+    public static void afterComputeInsets(Object service, Object insets) {
+        if (!supported()) return;
+        try {
+            GboardFrostedGlassRuntime.afterComputeInsets(service, insets);
+        } catch (Throwable ignored) { /* Stock insets stay in effect. */ }
+    }
     public static void onInputViewStarted(Object receiver) {
         if (!supported()) return;
         try {
