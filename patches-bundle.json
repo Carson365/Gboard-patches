@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T18:55:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.21)\n\nGemini last-char jump that survived u32.13–20:\n\n* **Root cause**: stock InputView bottom padding was still measured before pre-draw; API 14+ Type.ime() is the window frame.\n* **Fix**: scale stock padding inside InputView.setPadding/setPaddingRelative before requestLayout so the tall interim never enters measure.\n* **Still no InputView height pin / no mid-layout setLayout loop.**\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.21/patches-4.7.0-u32.21.mpp",
+  "created_at": "2026-12-10T19:37:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.22)\n\nStabilize u32.21 write-filter open race (~50/50 jump-fixed vs vibrate/disappear):\n\n* **Root cause**: orphan write snap vs apply re-seeding stock from already-scaled padding → ratchet to 0.\n* **Fix**: force one shared InputPaddingSnapshot between filter and apply; refuse downward stock ratchets.\n* **Still scales at setPadding** (jump blocked before measure); no InputView pin / no mid-layout setLayout loop.\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.22/patches-4.7.0-u32.22.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.21"
+  "version": "4.7.0-u32.22"
 }
