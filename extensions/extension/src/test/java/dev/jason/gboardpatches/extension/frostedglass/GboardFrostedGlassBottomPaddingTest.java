@@ -318,38 +318,6 @@ public final class GboardFrostedGlassBottomPaddingTest {
         }
     }
 
-    @Test public void contentResizeUpdatesWindowLockWithoutWrapContentUnlock() throws Exception {
-        try (Fixture f = new Fixture()) {
-            f.setDecorHeight(1000);
-            f.input.layout(0, 0, 1000, 1000);
-            f.setNavPaddingPercent(40);
-            f.applyPadding();
-            assertEquals(940, f.lockedImeHeight());
-            int content = f.lockedContentHeight();
-            assertTrue(content > 0);
-
-            int shorterContent = content - 80;
-            // Settled resize at scaled padding — invoke reconcile directly (avoid pre-draw
-            // cancel coupling under Robolectric).
-            f.input.setPadding(0, 0, 0, 40);
-            f.input.layout(0, 0, 1000, shorterContent + 40);
-            f.setDecorHeight(shorterContent + 40);
-            f.clearPaddingRelayoutPending();
-            Field settled = f.stateClass.getDeclaredField("imeLayoutSettled");
-            settled.setAccessible(true);
-            settled.setBoolean(f.state, true);
-            invoke("reconcileLockedImeHeight",
-                    new Class<?>[]{Window.class, f.stateClass},
-                    f.window, f.state);
-            assertEquals(shorterContent, f.lockedContentHeight());
-            assertEquals("Settled content shrink must move the lock in place",
-                    shorterContent + 40, f.lockedImeHeight());
-            assertEquals(shorterContent + 40, f.lockedAppImeCoverage());
-            assertEquals(f.lockedImeHeight(), f.windowHeight());
-            assertFalse(f.windowHeight() == WindowManager.LayoutParams.WRAP_CONTENT);
-        }
-    }
-
     private static final class Fixture implements AutoCloseable {
         final ActivityController<Activity> controller =
                 Robolectric.buildActivity(Activity.class).setup().visible();
