@@ -8,6 +8,7 @@ import android.app.Activity;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.FrameLayout;
 import com.google.android.libraries.inputmethod.inputview.InputView;
 import java.lang.reflect.Field;
@@ -33,6 +34,12 @@ public final class GboardFrostedGlassBottomPaddingTest {
         assertEquals(50, GboardFrostedGlassRuntime.scaleNavPaddingBottom(100, 50));
         assertEquals(40, GboardFrostedGlassRuntime.scaleNavPaddingBottom(100, 40));
         assertEquals(0, GboardFrostedGlassRuntime.scaleNavPaddingBottom(0, 40));
+    }
+
+    @Test public void imeHeightDeltaTracksPaddingShortfall() {
+        assertEquals(60, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(100, 40));
+        assertEquals(0, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(40, 40));
+        assertEquals(-60, GboardFrostedGlassRuntime.imeHeightDeltaForPadding(40, 100));
     }
 
     @Test public void stockInsetRewriteIsRescaledWithoutRatchetingStockDown() throws Exception {
@@ -108,7 +115,50 @@ public final class GboardFrostedGlassBottomPaddingTest {
             assertEquals(100, f.input.getPaddingBottom());
             assertTrue(f.paddingSnapshots().isEmpty());
             assertTrue("Restoring stock also requests one clean relayout", f.paddingRelayoutPending());
+            assertEquals("100% must unlock any pinned IME frame", -1, f.lockedImeHeight());
             assertFalse(f.hasPaddingListenerFields());
+        }
+    }
+
+    @Test public void paddingScaleLocksImeHeightInLockstepSoAppsDoNotSeeStockFlash()
+            throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals("Window height must shrink with the padding shortfall",
+                    940, f.lockedImeHeight());
+            assertEquals(940, f.windowHeight());
+
+            // Configure-style WRAP_CONTENT unlock attempt, then stock rewrite (Gemini clear).
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            f.clearPaddingRelayoutPending();
+            f.input.setPadding(0, 0, 0, 100);
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+            assertEquals("Stock rewrite must not grow the pinned IME frame apps size against",
+                    940, f.lockedImeHeight());
+            assertEquals(940, f.windowHeight());
+        }
+    }
+
+    @Test public void reassertLockSurvivesConfigureWrapContentWithoutPaddingChange()
+            throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(800);
+            f.setNavPaddingPercent(50);
+            f.applyPadding();
+            assertEquals(750, f.lockedImeHeight());
+
+            f.window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT);
+            f.clearPaddingRelayoutPending();
+            f.applyPadding();
+            assertEquals(50, f.input.getPaddingBottom());
+            assertEquals(750, f.lockedImeHeight());
+            assertEquals(750, f.windowHeight());
         }
     }
 
@@ -141,10 +191,15 @@ public final class GboardFrostedGlassBottomPaddingTest {
             loaded.setBoolean(state, true);
         }
 
+        void setDecorHeight(int height) throws Exception {
+            View decor = window.getDecorView();
+            decor.layout(0, 0, 1000, height);
+        }
+
         void applyPadding() throws Exception {
             invoke("applyInputBottomPadding",
-                    new Class<?>[]{View.class, stateClass},
-                    root, state);
+                    new Class<?>[]{Window.class, View.class, stateClass},
+                    window, root, state);
         }
 
         void installPreDraw() throws Exception {
@@ -190,6 +245,16 @@ public final class GboardFrostedGlassBottomPaddingTest {
             Field field = stateClass.getDeclaredField("paddingRelayoutDepth");
             field.setAccessible(true);
             return field.getInt(state);
+        }
+
+        int lockedImeHeight() throws Exception {
+            Field field = stateClass.getDeclaredField("lockedImeHeight");
+            field.setAccessible(true);
+            return field.getInt(state);
+        }
+
+        int windowHeight() {
+            return window.getAttributes().height;
         }
 
         boolean hasPaddingListenerFields() throws Exception {

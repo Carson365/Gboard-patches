@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T02:02:00",
-  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.14)\n\nBuilds on `v4.7.0-u32.13` with a keyboard bottom-padding regression fix:\n\n* **Keyboard bottom-padding jump regression fix**: Removes the u32.13 InputView layout-listener / trailing-post path that fought Gboard's configure/inset rewrite and left the IME stuck at the wrong height. Keeps stock-baseline ratchet protection and cancels one decor pre-draw so scaled padding is adopted before draw (no flash, no prolonged glitch).\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.14/patches-4.7.0-u32.14.mpp",
+  "created_at": "2026-12-10T02:38:00",
+  "description": "### u32.top Universal Clipboard Sync Fixes (v4.7.0-u32.15)\n\nBuilds on `v4.7.0-u32.14` with a content-above-IME jump fix for sub-100% bottom padding:\n\n* **Gemini prompt-bar / app inset jump fix**: Pins the IME window frame to the settled scaled height so Gboard stock-padding rewrites cannot flash a taller inset to apps (while keeping the u32.14 pre-draw cancel so the keyboard itself stays stable).\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.15/patches-4.7.0-u32.15.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.14"
+  "version": "4.7.0-u32.15"
 }
