@@ -2191,9 +2191,15 @@ public final class GboardFrostedGlassRuntime {
         snap.lastAppliedBottom = targetBottom;
         if (curBottom != targetBottom) {
             int paddingDelta = imeHeightDeltaForPadding(curBottom, targetBottom);
-            // During a padding rewrite, measuredHeight still reflects the old padding for a
-            // frame. Treating (height - stockBottom) as "content" falsely shrinks the lock
-            // (u32.18 ratchet → keyboard disappears). Never pass content deltas here.
+            int measuredHeight = inputView.getHeight();
+            boolean alreadyLocked = state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
+                    || state.lockedAppImeCoverage >= MIN_LOCKABLE_IME_HEIGHT_PX;
+            // Initial lock may record content from the pre-scale measure. Once locked, a
+            // stock rewrite + stale measure must NOT be treated as content shrink (u32.18
+            // ratchet → keyboard disappears) — pass -1 so sync only reasserts.
+            int contentNow = (!alreadyLocked && measuredHeight > 0)
+                    ? Math.max(0, measuredHeight - inputView.getPaddingTop() - curBottom)
+                    : -1;
             inputView.setPadding(
                     inputView.getPaddingLeft(),
                     inputView.getPaddingTop(),
@@ -2202,7 +2208,7 @@ public final class GboardFrostedGlassRuntime {
             state.structureDirty = true;
             // Only lock the window after a real measure. Pinning InputView / locking from
             // height==0 crushed the IME to padding-sized pixels (keyboard "gone" on u32.16).
-            syncImeHeightWithPaddingDelta(window, state, paddingDelta, /*contentNow=*/-1);
+            syncImeHeightWithPaddingDelta(window, state, paddingDelta, contentNow);
             state.paddingRelayoutPending = true;
             return true;
         }

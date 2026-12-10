@@ -326,6 +326,9 @@ public final class GboardFrostedGlassBottomPaddingTest {
             f.installPreDraw();
             f.applyPadding();
             assertFalse(f.firePreDraw());
+            // Layout adopts the scaled frame before the settle pre-draw.
+            f.input.layout(0, 0, 1000, 940);
+            f.setDecorHeight(940);
             assertTrue(f.firePreDraw());
             assertEquals(940, f.lockedImeHeight());
             int content = f.lockedContentHeight();
