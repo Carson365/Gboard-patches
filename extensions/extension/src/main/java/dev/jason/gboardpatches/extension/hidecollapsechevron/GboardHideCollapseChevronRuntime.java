@@ -1,5 +1,6 @@
 package dev.jason.gboardpatches.extension.hidecollapsechevron;
 
+import android.app.Dialog;
 import android.content.Context;
 import android.content.res.Resources;
 import android.inputmethodservice.InputMethodService;
@@ -83,11 +84,13 @@ public final class GboardHideCollapseChevronRuntime {
 
     private static View decorViewOrNull(InputMethodService service) {
         try {
-            Window softWindow = service.getWindow();
-            if (softWindow == null) {
+            // InputMethodService.getWindow() returns the soft-input Dialog, whose Window
+            // owns the DecorView that hosts NavigationBarFrame.
+            Dialog softInputDialog = service.getWindow();
+            if (softInputDialog == null) {
                 return null;
             }
-            Window window = softWindow.getWindow();
+            Window window = softInputDialog.getWindow();
             if (window == null) {
                 return null;
             }
