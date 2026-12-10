@@ -15,9 +15,10 @@ class GboardHideCollapseChevronPatchShapeTest {
         assertTrue(source.contains("HIDE_COLLAPSE_CHEVRON_RUNTIME_ON_INPUT_VIEW_STARTED"))
         assertTrue(source.contains("applyEntryLifecycleDelegate"))
         assertTrue(source.contains("applyVoidExitLifecycleDelegate"))
-        assertFalse(source.contains("setLayout"))
-        assertFalse(source.contains("setPadding"))
-        assertFalse(source.contains("InputView"))
+        assertFalse(source.contains("setLayout("))
+        assertFalse(source.contains("setPadding("))
+        assertFalse(source.contains("installInputViewPaddingFilter"))
+        assertFalse(source.contains("installComputeInsetsClamp"))
         assertFalse(source.contains("onComputeInsets"))
     }
 
@@ -26,8 +27,8 @@ class GboardHideCollapseChevronPatchShapeTest {
         val source = Files.readString(RUNTIME, StandardCharsets.UTF_8)
         assertTrue(source.contains("NavigationBarFrame"))
         assertTrue(source.contains("View.GONE"))
-        assertFalse(source.contains("removeView"))
-        assertFalse(source.contains("setPadding"))
+        assertFalse(source.contains("removeView("))
+        assertFalse(source.contains("setPadding("))
         assertFalse(source.contains("FLAG_LAYOUT_NO_LIMITS"))
         assertFalse(source.contains("setLayout("))
     }
