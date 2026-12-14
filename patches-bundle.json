@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-10T21:43:00",
-  "description": "### Hide IME Collapse Chevron (v4.7.0-u32.23)\n\nMorphe patch that hides Gboard's framework-rendered IME collapse chevron on Android 13+ gestural navigation:\n\n* **Option A (default):** hide the back/collapse control only; leave `ime_switcher`\n* **Option B (settings):** hide the full `NavigationBarFrame`\n* Hooks `onWindowShown` / `onStartInputView` only; uses `View.GONE` (no `removeView`)\n* **No InputView padding / insets / setLayout changes** — frosted-glass u32.22 padding stays intact\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.23/patches-4.7.0-u32.23.mpp",
+  "created_at": "2026-12-14T20:38:00",
+  "description": "### Hide IME Collapse Chevron Fixes (v4.7.0-u32.24)\n\nFixes for hiding Gboard's framework-rendered IME collapse chevron while preserving the keyboard switcher and framework layout listeners:\n\n* **Android 14+ resource ID fix:** matches `android:id/input_method_nav_back` (`input_method_nav_back`) in addition to `back`\n* **Non-destructive listener hook:** uses additive `DecorView.addOnLayoutChangeListener` instead of overwriting `OnHierarchyChangeListener`, and guards `back`/`input_method_nav_back` with a `WeakReference` layout listener\n* **Clean disable/restore:** tags only views hidden by the patch, zeroes alpha while hidden, and restores frame + view state when disabled\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.24/patches-4.7.0-u32.24.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.23"
+  "version": "4.7.0-u32.24"
 }

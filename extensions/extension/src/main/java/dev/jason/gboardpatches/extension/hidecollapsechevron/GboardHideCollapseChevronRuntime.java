@@ -10,6 +10,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 
+import java.lang.ref.WeakReference;
+
 /**
  * Hides Gboard's framework-rendered IME collapse chevron (Option A) or the full
  * {@code NavigationBarFrame} (Option B). Never removes the frame from the DecorView
@@ -21,6 +23,8 @@ public final class GboardHideCollapseChevronRuntime {
             "android.inputmethodservice.navigationbar.NavigationBarFrame";
     private static final int LISTENER_TAG =
             0x6a736f6e /* "json" */;
+    private static final int HIDDEN_BY_PATCH_TAG =
+            0x6a736f6f /* "jsoo" */;
     private static final long SETTINGS_CACHE_MS = 500L;
     private static final ThreadLocal<Boolean> APPLYING = ThreadLocal.withInitial(() -> false);
 
@@ -47,17 +51,28 @@ public final class GboardHideCollapseChevronRuntime {
             return;
         }
         Context context = service;
-        if (!settingsEnabled(context)) {
-            return;
-        }
         View decor = decorViewOrNull(service);
         if (!(decor instanceof ViewGroup decorGroup)) {
             return;
         }
-        ensureHierarchyListener(decorGroup);
+        boolean enabled = settingsEnabled(context);
+        if (enabled) {
+            ensureDecorLayoutListener(decorGroup);
+        }
         View frame = findNavigationBarFrame(decorGroup);
         if (frame != null) {
+            applyOrRestoreFrame(frame, context);
+        }
+    }
+
+    private static void applyOrRestoreFrame(View frame, Context context) {
+        if (context == null) {
+            return;
+        }
+        if (settingsEnabled(context)) {
             hideFrame(frame, settingsMode(context));
+        } else {
+            restoreFrame(frame);
         }
     }
 
@@ -100,34 +115,26 @@ public final class GboardHideCollapseChevronRuntime {
         }
     }
 
-    private static void ensureHierarchyListener(ViewGroup decor) {
+    private static void ensureDecorLayoutListener(ViewGroup decor) {
         Object existing = decor.getTag(LISTENER_TAG);
-        if (existing instanceof ViewGroup.OnHierarchyChangeListener) {
+        if (existing instanceof View.OnLayoutChangeListener) {
             return;
         }
-        ViewGroup.OnHierarchyChangeListener listener = new ViewGroup.OnHierarchyChangeListener() {
-            @Override
-            public void onChildViewAdded(View parent, View child) {
-                reapplyFromDecor(decor);
-            }
-
-            @Override
-            public void onChildViewRemoved(View parent, View child) {
-                // No-op: hide is reapplied when the framework re-adds the frame.
-            }
-        };
-        decor.setOnHierarchyChangeListener(listener);
+        // Additive listener: never clobbers any existing OnHierarchyChangeListener on DecorView.
+        View.OnLayoutChangeListener listener =
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if (view instanceof ViewGroup group) {
+                        reapplyFromDecor(group);
+                    }
+                };
+        decor.addOnLayoutChangeListener(listener);
         decor.setTag(LISTENER_TAG, listener);
     }
 
     private static void reapplyFromDecor(ViewGroup decor) {
-        Context context = decor.getContext();
-        if (context == null || !settingsEnabled(context)) {
-            return;
-        }
         View frame = findNavigationBarFrame(decor);
         if (frame != null) {
-            hideFrame(frame, settingsMode(context));
+            applyOrRestoreFrame(frame, decor.getContext());
         }
     }
 
@@ -161,10 +168,28 @@ public final class GboardHideCollapseChevronRuntime {
                 hideView(frame);
                 return;
             }
-            // Option A: hide the collapse/back control only; leave ime_switcher alone.
+            // Option A: hide the collapse/back control only; leave ime_switcher (and frame) visible.
+            restoreViewIfHiddenByPatch(frame);
             View back = findBackChild(frame);
             if (back != null) {
+                ensureBackLayoutListener(back, frame);
                 hideView(back);
+            }
+        } finally {
+            APPLYING.set(false);
+        }
+    }
+
+    private static void restoreFrame(View frame) {
+        if (Boolean.TRUE.equals(APPLYING.get())) {
+            return;
+        }
+        APPLYING.set(true);
+        try {
+            restoreViewIfHiddenByPatch(frame);
+            View back = findBackChild(frame);
+            if (back != null) {
+                restoreViewIfHiddenByPatch(back);
             }
         } finally {
             APPLYING.set(false);
@@ -177,15 +202,27 @@ public final class GboardHideCollapseChevronRuntime {
             return;
         }
         View.OnLayoutChangeListener listener =
-                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                    Context context = view.getContext();
-                    if (context == null || !settingsEnabled(context)) {
-                        return;
-                    }
-                    hideFrame(view, settingsMode(context));
-                };
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                        applyOrRestoreFrame(view, view.getContext());
         frame.addOnLayoutChangeListener(listener);
         frame.setTag(LISTENER_TAG, listener);
+    }
+
+    private static void ensureBackLayoutListener(View back, View frame) {
+        Object existing = back.getTag(LISTENER_TAG);
+        if (existing instanceof View.OnLayoutChangeListener) {
+            return;
+        }
+        WeakReference<View> frameRef = new WeakReference<>(frame);
+        View.OnLayoutChangeListener listener =
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    View targetFrame = frameRef.get();
+                    if (targetFrame != null) {
+                        applyOrRestoreFrame(targetFrame, targetFrame.getContext());
+                    }
+                };
+        back.addOnLayoutChangeListener(listener);
+        back.setTag(LISTENER_TAG, listener);
     }
 
     private static View findBackChild(View root) {
@@ -219,7 +256,7 @@ public final class GboardHideCollapseChevronRuntime {
                 return false;
             }
             String entry = resources.getResourceEntryName(id);
-            return "back".equals(entry);
+            return "input_method_nav_back".equals(entry) || "back".equals(entry);
         } catch (Resources.NotFoundException ignored) {
             return false;
         } catch (RuntimeException ignored) {
@@ -229,17 +266,47 @@ public final class GboardHideCollapseChevronRuntime {
 
     private static void hideView(View view) {
         try {
+            boolean wasVisibleOrPatched = view.getVisibility() != View.GONE
+                    || Boolean.TRUE.equals(view.getTag(HIDDEN_BY_PATCH_TAG));
+            if (!wasVisibleOrPatched) {
+                return;
+            }
+            view.setTag(HIDDEN_BY_PATCH_TAG, Boolean.TRUE);
             if (view.getVisibility() != View.GONE) {
                 view.setVisibility(View.GONE);
             }
+            // Keep alpha=0f as well so mid-frame ButtonDispatcher visibility resets cannot flash.
+            if (view.getAlpha() != 0f) {
+                view.setAlpha(0f);
+            }
             // Framework inset listeners may force VISIBLE; neutralize hit-testing as a fallback.
             if (view.getVisibility() != View.GONE) {
-                view.setAlpha(0f);
                 view.setClickable(false);
                 view.setEnabled(false);
                 view.setFocusable(false);
                 view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             }
+        } catch (Throwable ignored) {
+            // Never affect IME docking or touch for the rest of the keyboard.
+        }
+    }
+
+    private static void restoreViewIfHiddenByPatch(View view) {
+        try {
+            if (!Boolean.TRUE.equals(view.getTag(HIDDEN_BY_PATCH_TAG))) {
+                return;
+            }
+            view.setTag(HIDDEN_BY_PATCH_TAG, null);
+            if (view.getVisibility() == View.GONE) {
+                view.setVisibility(View.VISIBLE);
+            }
+            if (view.getAlpha() == 0f) {
+                view.setAlpha(1f);
+            }
+            view.setClickable(true);
+            view.setEnabled(true);
+            view.setFocusable(true);
+            view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         } catch (Throwable ignored) {
             // Never affect IME docking or touch for the rest of the keyboard.
         }
