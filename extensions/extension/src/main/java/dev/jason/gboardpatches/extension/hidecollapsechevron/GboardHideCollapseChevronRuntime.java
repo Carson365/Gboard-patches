@@ -10,6 +10,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 
+import java.lang.ref.WeakReference;
+
 /**
  * Hides Gboard's framework-rendered IME collapse chevron (Option A) or the full
  * {@code NavigationBarFrame} (Option B). Never removes the frame from the DecorView
@@ -55,15 +57,22 @@ public final class GboardHideCollapseChevronRuntime {
         }
         boolean enabled = settingsEnabled(context);
         if (enabled) {
-            ensureHierarchyListener(decorGroup);
+            ensureDecorLayoutListener(decorGroup);
         }
         View frame = findNavigationBarFrame(decorGroup);
         if (frame != null) {
-            if (enabled) {
-                hideFrame(frame, settingsMode(context));
-            } else {
-                restoreFrame(frame);
-            }
+            applyOrRestoreFrame(frame, context);
+        }
+    }
+
+    private static void applyOrRestoreFrame(View frame, Context context) {
+        if (context == null) {
+            return;
+        }
+        if (settingsEnabled(context)) {
+            hideFrame(frame, settingsMode(context));
+        } else {
+            restoreFrame(frame);
         }
     }
 
@@ -106,39 +115,26 @@ public final class GboardHideCollapseChevronRuntime {
         }
     }
 
-    private static void ensureHierarchyListener(ViewGroup decor) {
+    private static void ensureDecorLayoutListener(ViewGroup decor) {
         Object existing = decor.getTag(LISTENER_TAG);
-        if (existing instanceof ViewGroup.OnHierarchyChangeListener) {
+        if (existing instanceof View.OnLayoutChangeListener) {
             return;
         }
-        ViewGroup.OnHierarchyChangeListener listener = new ViewGroup.OnHierarchyChangeListener() {
-            @Override
-            public void onChildViewAdded(View parent, View child) {
-                reapplyFromDecor(decor);
-            }
-
-            @Override
-            public void onChildViewRemoved(View parent, View child) {
-                // No-op: hide is reapplied when the framework re-adds the frame.
-            }
-        };
-        decor.setOnHierarchyChangeListener(listener);
+        // Additive listener: never clobbers any existing OnHierarchyChangeListener on DecorView.
+        View.OnLayoutChangeListener listener =
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if (view instanceof ViewGroup group) {
+                        reapplyFromDecor(group);
+                    }
+                };
+        decor.addOnLayoutChangeListener(listener);
         decor.setTag(LISTENER_TAG, listener);
     }
 
     private static void reapplyFromDecor(ViewGroup decor) {
-        Context context = decor.getContext();
-        if (context == null) {
-            return;
-        }
         View frame = findNavigationBarFrame(decor);
-        if (frame == null) {
-            return;
-        }
-        if (settingsEnabled(context)) {
-            hideFrame(frame, settingsMode(context));
-        } else {
-            restoreFrame(frame);
+        if (frame != null) {
+            applyOrRestoreFrame(frame, decor.getContext());
         }
     }
 
@@ -176,6 +172,7 @@ public final class GboardHideCollapseChevronRuntime {
             restoreViewIfHiddenByPatch(frame);
             View back = findBackChild(frame);
             if (back != null) {
+                ensureBackLayoutListener(back, frame);
                 hideView(back);
             }
         } finally {
@@ -205,19 +202,27 @@ public final class GboardHideCollapseChevronRuntime {
             return;
         }
         View.OnLayoutChangeListener listener =
-                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                    Context context = view.getContext();
-                    if (context == null) {
-                        return;
-                    }
-                    if (settingsEnabled(context)) {
-                        hideFrame(view, settingsMode(context));
-                    } else {
-                        restoreFrame(view);
-                    }
-                };
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                        applyOrRestoreFrame(view, view.getContext());
         frame.addOnLayoutChangeListener(listener);
         frame.setTag(LISTENER_TAG, listener);
+    }
+
+    private static void ensureBackLayoutListener(View back, View frame) {
+        Object existing = back.getTag(LISTENER_TAG);
+        if (existing instanceof View.OnLayoutChangeListener) {
+            return;
+        }
+        WeakReference<View> frameRef = new WeakReference<>(frame);
+        View.OnLayoutChangeListener listener =
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    View targetFrame = frameRef.get();
+                    if (targetFrame != null) {
+                        applyOrRestoreFrame(targetFrame, targetFrame.getContext());
+                    }
+                };
+        back.addOnLayoutChangeListener(listener);
+        back.setTag(LISTENER_TAG, listener);
     }
 
     private static View findBackChild(View root) {
@@ -261,14 +266,21 @@ public final class GboardHideCollapseChevronRuntime {
 
     private static void hideView(View view) {
         try {
+            boolean wasVisibleOrPatched = view.getVisibility() != View.GONE
+                    || Boolean.TRUE.equals(view.getTag(HIDDEN_BY_PATCH_TAG));
+            if (!wasVisibleOrPatched) {
+                return;
+            }
+            view.setTag(HIDDEN_BY_PATCH_TAG, Boolean.TRUE);
             if (view.getVisibility() != View.GONE) {
-                view.setTag(HIDDEN_BY_PATCH_TAG, Boolean.TRUE);
                 view.setVisibility(View.GONE);
+            }
+            // Keep alpha=0f as well so mid-frame ButtonDispatcher visibility resets cannot flash.
+            if (view.getAlpha() != 0f) {
+                view.setAlpha(0f);
             }
             // Framework inset listeners may force VISIBLE; neutralize hit-testing as a fallback.
             if (view.getVisibility() != View.GONE) {
-                view.setTag(HIDDEN_BY_PATCH_TAG, Boolean.TRUE);
-                view.setAlpha(0f);
                 view.setClickable(false);
                 view.setEnabled(false);
                 view.setFocusable(false);
