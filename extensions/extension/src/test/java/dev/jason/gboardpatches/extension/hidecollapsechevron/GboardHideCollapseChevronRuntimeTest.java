@@ -46,4 +46,65 @@ public final class GboardHideCollapseChevronRuntimeTest {
         Assert.assertEquals(View.GONE, frame.getVisibility());
         Assert.assertEquals(1, frame.getChildCount());
     }
+
+    @Test
+    public void hideBackModeMatchesInputMethodNavBackAndRestoreRevertsPatchHiddenViews()
+            throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        int navBackId = context.getResources().getIdentifier(
+                "input_method_nav_back", "id", "android");
+        Assert.assertTrue("Expected framework input_method_nav_back id in Robolectric",
+                navBackId != 0);
+
+        FrameLayout frame = new FrameLayout(context);
+        ImageButton back = new ImageButton(context);
+        back.setId(navBackId);
+        ImageButton switcher = new ImageButton(context);
+        frame.addView(back);
+        frame.addView(switcher);
+
+        Method hideFrame = GboardHideCollapseChevronRuntime.class.getDeclaredMethod(
+                "hideFrame", View.class, String.class);
+        hideFrame.setAccessible(true);
+        hideFrame.invoke(null, frame, GboardHideCollapseChevronSettings.MODE_HIDE_BACK);
+
+        Assert.assertEquals(View.VISIBLE, frame.getVisibility());
+        Assert.assertEquals(View.GONE, back.getVisibility());
+        Assert.assertEquals(View.VISIBLE, switcher.getVisibility());
+
+        Method restoreFrame = GboardHideCollapseChevronRuntime.class.getDeclaredMethod(
+                "restoreFrame", View.class);
+        restoreFrame.setAccessible(true);
+        restoreFrame.invoke(null, frame);
+
+        Assert.assertEquals(View.VISIBLE, frame.getVisibility());
+        Assert.assertEquals(View.VISIBLE, back.getVisibility());
+        Assert.assertEquals(View.VISIBLE, switcher.getVisibility());
+    }
+
+    @Test
+    public void restoreFrameDoesNotUnhideFrameworkGoneBackButton() throws Exception {
+        var context = RuntimeEnvironment.getApplication();
+        int navBackId = context.getResources().getIdentifier(
+                "input_method_nav_back", "id", "android");
+        Assert.assertTrue(navBackId != 0);
+
+        FrameLayout frame = new FrameLayout(context);
+        ImageButton back = new ImageButton(context);
+        back.setId(navBackId);
+        back.setVisibility(View.GONE);
+        frame.addView(back);
+
+        Method hideFrame = GboardHideCollapseChevronRuntime.class.getDeclaredMethod(
+                "hideFrame", View.class, String.class);
+        hideFrame.setAccessible(true);
+        hideFrame.invoke(null, frame, GboardHideCollapseChevronSettings.MODE_HIDE_BACK);
+
+        Method restoreFrame = GboardHideCollapseChevronRuntime.class.getDeclaredMethod(
+                "restoreFrame", View.class);
+        restoreFrame.setAccessible(true);
+        restoreFrame.invoke(null, frame);
+
+        Assert.assertEquals(View.GONE, back.getVisibility());
+    }
 }
