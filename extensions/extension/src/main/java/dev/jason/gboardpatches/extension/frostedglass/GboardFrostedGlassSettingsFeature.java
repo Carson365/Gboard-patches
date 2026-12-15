@@ -129,24 +129,24 @@ public final class GboardFrostedGlassSettingsFeature
                         GboardPatchesSettingsContract.refresh(host);
                         requestRestart(host);
                     }));
-            rows.add(new GboardPatchesSettingsContract.InfoRow(
-                    transparencyHelpTitle, transparencyHelpSummary, true));
-            rows.add(new GboardPatchesSettingsContract.SelectorRow(
-                    radiusTitle, radiusSummary, Integer.toString(strength), enabled,
-                    () -> GboardPatchesSettingsContract.showTextInputDialog(host,
-                            radiusTitle, "0-100 (0 = translucent without blur)",
-                            Integer.toString(strength), raw -> {
-                                try {
-                                    int value = Integer.parseInt(raw.trim());
-                                    if (!GboardFrostedGlassSettings.writeBlurStrength(context, value)) {
-                                        Log.w(TAG, "Failed to persist frosted glass radius");
-                                    }
-                                    GboardPatchesSettingsContract.refresh(host);
-                                    requestRestart(host);
-                                } catch (NumberFormatException invalid) {
-                                    GboardPatchesSettingsContract.showMessage(host, "Enter an integer between 0 and 100.");
-                                }
-                            })));
+            rows.add(new GboardPatchesSettingsContract.SliderRow(
+                    radiusTitle,
+                    radiusSummary,
+                    GboardFrostedGlassSettings.MIN_BLUR_STRENGTH,
+                    GboardFrostedGlassSettings.MAX_BLUR_STRENGTH,
+                    5,
+                    strength,
+                    enabled,
+                    value -> value == 0 ? "0 (Clear)" : Integer.toString(value),
+                    value -> {
+                        if (!GboardFrostedGlassSettings.writeBlurStrength(context, value)) {
+                            Log.w(TAG, "Failed to persist frosted glass radius");
+                        }
+                        GboardPatchesSettingsContract.refresh(host);
+                        requestRestart(host);
+                    })
+                    .setDefaultValue(GboardFrostedGlassSettings.DEFAULT_BLUR_STRENGTH, "Reset")
+                    .setRangeLabels("0", "100"));
             addTransparencyRows(rows, host, context, enabled, false, transparencyMode, opacity);
             addTransparencyRows(rows, host, context, enabled, true,
                     GboardFrostedGlassSettings.readKeyTransparencyMode(preferences),
@@ -160,42 +160,46 @@ public final class GboardFrostedGlassSettingsFeature
                         GboardPatchesSettingsContract.refresh(host);
                         requestRestart(host);
                     }));
-            boolean gpuKeepAlive = GboardFrostedGlassSettings.readGpuKeepAlive(preferences);
-            rows.add(new GboardPatchesSettingsContract.ToggleRow(
-                    "Keep GPU blur active (Pixel flicker test)",
-                    "Keeps a 1x1 translucent SurfaceView layer behind the keyboard to reduce Tensor blur flicker (#58). Uses zero power when hidden or paused.",
-                    enabled,
-                    gpuKeepAlive,
-                    value -> {
-                        GboardFrostedGlassSettings.writeGpuKeepAlive(context, value);
-                        GboardPatchesSettingsContract.refresh(host);
-                    }));
-            if (gpuKeepAlive) {
-                int keepAliveFps = GboardFrostedGlassSettings.readGpuKeepAliveFps(preferences);
-                rows.add(new GboardPatchesSettingsContract.SliderRow(
-                        "GPU keepalive rate",
-                        "Target updates/sec while typing (lower = less GPU blur & better battery; under 120 lets Pixel ARR drop from 120 Hz).",
-                        GboardFrostedGlassSettings.MIN_GPU_KEEPALIVE_FPS,
-                        GboardFrostedGlassSettings.MAX_GPU_KEEPALIVE_FPS,
-                        1,
-                        keepAliveFps,
-                        enabled,
-                        fps -> fps + " fps",
-                        value -> {
-                            GboardFrostedGlassSettings.writeGpuKeepAliveFps(context, value);
-                            GboardPatchesSettingsContract.refresh(host);
-                        })
-                        .setDefaultValue(GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_FPS, "Reset")
-                        .setRangeLabels("1 fps", "120 fps"));
+            if (enabled) {
+                rows.add(new GboardPatchesSettingsContract.InfoRow(
+                        transparencyHelpTitle, transparencyHelpSummary, true));
+                boolean gpuKeepAlive = GboardFrostedGlassSettings.readGpuKeepAlive(preferences);
                 rows.add(new GboardPatchesSettingsContract.ToggleRow(
-                        "Cut back aggressively when idle",
-                        "Halves rate after 0.8s without typing, pauses to 0 fps after 2.5s idle or screen off, and scales down further on Battery Saver.",
-                        enabled,
-                        GboardFrostedGlassSettings.readGpuKeepAliveIdleCutback(preferences),
+                        "Anti-flicker blur fix",
+                        "Stabilizes live blur on Pixel Tensor devices. Pauses automatically when hidden.",
+                        true,
+                        gpuKeepAlive,
                         value -> {
-                            GboardFrostedGlassSettings.writeGpuKeepAliveIdleCutback(context, value);
+                            GboardFrostedGlassSettings.writeGpuKeepAlive(context, value);
                             GboardPatchesSettingsContract.refresh(host);
                         }));
+                if (gpuKeepAlive) {
+                    int keepAliveFps = GboardFrostedGlassSettings.readGpuKeepAliveFps(preferences);
+                    rows.add(new GboardPatchesSettingsContract.SliderRow(
+                            "Keepalive rate",
+                            "Lower values save battery and allow the display refresh rate to scale down.",
+                            GboardFrostedGlassSettings.MIN_GPU_KEEPALIVE_FPS,
+                            GboardFrostedGlassSettings.MAX_GPU_KEEPALIVE_FPS,
+                            1,
+                            keepAliveFps,
+                            true,
+                            fps -> fps + " fps",
+                            value -> {
+                                GboardFrostedGlassSettings.writeGpuKeepAliveFps(context, value);
+                                GboardPatchesSettingsContract.refresh(host);
+                            })
+                            .setDefaultValue(GboardFrostedGlassSettings.DEFAULT_GPU_KEEPALIVE_FPS, "Reset")
+                            .setRangeLabels("1 fps", "120 fps"));
+                    rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                            "Idle power saver",
+                            "Reduces keepalive rate when idle or when Battery Saver is active.",
+                            true,
+                            GboardFrostedGlassSettings.readGpuKeepAliveIdleCutback(preferences),
+                            value -> {
+                                GboardFrostedGlassSettings.writeGpuKeepAliveIdleCutback(context, value);
+                                GboardPatchesSettingsContract.refresh(host);
+                            }));
+                }
             }
             return new GboardPatchesSettingsContract.Screen(
                     entryTitle,

@@ -114,34 +114,40 @@ public final class GboardClipboardSettingsFeatureTest {
         List<GboardPatchesSettingsContract.Section> sections = hubScreen.getSections();
         Assert.assertEquals(
                 Arrays.asList(
-                        "u32.top Hub Sync",
-                        "Connection & Identity",
-                        "End-to-End Encryption",
-                        "Privacy"),
+                        "Sync",
+                        "Encryption & Connection"),
                 sectionTitles(sections));
         GboardPatchesSettingsContract.ToggleRow enableRow =
                 (GboardPatchesSettingsContract.ToggleRow) findRow(hubScreen, "Enable u32.top Hub Sync");
         Assert.assertFalse(enableRow.isChecked());
+        Assert.assertEquals(
+                "CommandRow",
+                findRow(hubScreen, "Paste Pairing Setup").getClass().getSimpleName());
         enableRow.getToggleAction().accept(true);
         Assert.assertTrue(WebClipboardPreferences.isHubEnabled(preferences));
-        Assert.assertEquals(
-                "SelectorRow",
-                findRow(hubScreen, "Device Sync Token").getClass().getSimpleName());
-        Assert.assertEquals(
-                "SelectorRow",
-                findRow(hubScreen, "E2EE Room Key").getClass().getSimpleName());
+
+        GboardPatchesSettingsContract.Screen enabledHubScreen =
+                new GboardClipboardSettingsFeature()
+                        .getWebClipboardFeature()
+                        .buildScreen(host);
         Assert.assertEquals(
                 "DetailRow",
-                findRow(hubScreen, "Key Fingerprint (kfp)").getClass().getSimpleName());
+                findRow(enabledHubScreen, "Sync Status").getClass().getSimpleName());
         Assert.assertEquals(
                 "CommandRow",
-                findRow(hubScreen, "Generate New E2EE Room Key").getClass().getSimpleName());
+                findRow(enabledHubScreen, "Sync Now").getClass().getSimpleName());
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(enabledHubScreen, "Device Sync Token").getClass().getSimpleName());
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(enabledHubScreen, "E2EE Room Key").getClass().getSimpleName());
         Assert.assertEquals(
                 "CommandRow",
-                findRow(hubScreen, "Sync Now").getClass().getSimpleName());
+                findRow(enabledHubScreen, "Generate New E2EE Room Key").getClass().getSimpleName());
         Assert.assertEquals(
                 "ToggleRow",
-                findRow(hubScreen, "Sync Sensitive Clips").getClass().getSimpleName());
+                findRow(enabledHubScreen, "Sync Sensitive Clips").getClass().getSimpleName());
     }
 
     private static List<String> sectionTitles(List<GboardPatchesSettingsContract.Section> sections) {

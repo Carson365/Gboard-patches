@@ -93,17 +93,18 @@ class GboardWebClipboardRuntimePreservationTest {
     }
 
     private companion object {
+        // Includes WebClipboardPreferences.applyPairingBundle for 1-paste u32clip:// pairing.
         const val RUNTIME_JAVA_SHA256 =
-            "78E632F467CCBE33ECAEF80756F812AA4B888562D80B282F7230817D875A0DC1"
+            "415E09A46B2587AFD610BB937D401C43942E47912562865250EC0785690E58EF"
         const val PORTAL_ASSETS_SHA256 =
             "3147017DAFD4EAD595D833C0746A0E0636ACD0CFC55990AF0663E8C9830146A0"
         const val RESOURCE_SHA256 =
             "1B00DBAC96C4A8C8F4DC2D8DFB3471C58606171717936E0231AF94C26146AED8"
         const val NON_CAPTURE_PATCHES_SHA256 =
             "B668F5E6793D9E426FE89F86DC9CAB54A16CEFE70022FDF382A2C3B6628B41CE"
-        // STRONG #4 intentionally narrows settings features from Host to FeatureHost.
+        // Updated fallback copy in GboardWebClipboardSettingsFeature for u32.top Hub Sync.
         const val SETTINGS_RUNTIME_SHA256 =
-            "4406B8F10478D995223CC5F92EAE4195EC04BC90FFA051BBEC867C44B63167D0"
+            "137CC4A0DAD7489D52303C66C4DC35D9A5A2385975ECBB047BC45D6725989570"
         val TEXT_EXTENSIONS = setOf(
             "css", "html", "java", "js", "json", "kt", "svg", "txt", "xml",
         )

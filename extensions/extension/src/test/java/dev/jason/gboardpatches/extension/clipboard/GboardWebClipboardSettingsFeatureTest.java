@@ -83,6 +83,44 @@ public final class GboardWebClipboardSettingsFeatureTest {
         Assert.assertTrue(updatedKeyRow.getCurrentValue().contains(kfp.substring(0, 8)));
     }
 
+    @Test
+    public void applyPairingBundleParsesU32ClipUriAndJsonAndEnablesHubSync() {
+        InMemorySharedPreferences preferences = new InMemorySharedPreferences();
+        WebClipboardPreferences.ensureDefaults(preferences);
+        String key = dev.jason.gboardpatches.extension.webclipboard.U32ClipCrypto.generateRoomKey();
+        String uri = "u32clip://pair?hub=https%3A%2F%2Fu32.top&token=clip_abc123&key="
+                + key + "&device=Pixel+9+Pro+XL";
+
+        WebClipboardPreferences.PairingResult res =
+                WebClipboardPreferences.applyPairingBundle(preferences, uri);
+
+        Assert.assertEquals(4, res.updatedFields);
+        Assert.assertTrue(WebClipboardPreferences.isHubEnabled(preferences));
+        Assert.assertEquals("https://u32.top", WebClipboardPreferences.getHubUrl(preferences));
+        Assert.assertEquals("clip_abc123", WebClipboardPreferences.getHubToken(preferences));
+        Assert.assertEquals(key, WebClipboardPreferences.getHubE2eeKey(preferences));
+        Assert.assertEquals("Pixel 9 Pro XL", WebClipboardPreferences.getHubDevice(preferences));
+    }
+
+    @Test
+    public void streamlinedScreenHasTwoSectionsAndCollapsesRuntimeRowsWhenOff() {
+        InMemorySharedPreferences preferences = new InMemorySharedPreferences();
+        WebClipboardPreferences.ensureDefaults(preferences);
+        WebClipboardPreferences.setHubEnabled(preferences, false);
+        CapturingHost host = new CapturingHost(preferences);
+
+        GboardPatchesSettingsContract.Screen offScreen =
+                new GboardWebClipboardSettingsFeature().buildScreen(host);
+        Assert.assertEquals(2, offScreen.getSections().size());
+        Assert.assertEquals(2, offScreen.getSections().get(0).getItems().size());
+
+        WebClipboardPreferences.setHubEnabled(preferences, true);
+        GboardPatchesSettingsContract.Screen onScreen =
+                new GboardWebClipboardSettingsFeature().buildScreen(host);
+        Assert.assertEquals(2, onScreen.getSections().size());
+        Assert.assertEquals(5, onScreen.getSections().get(0).getItems().size());
+    }
+
     private static GboardPatchesSettingsContract.SelectorRow findSelectorRow(
             GboardPatchesSettingsContract.Screen screen,
             String titlePrefix) {

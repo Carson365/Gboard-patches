@@ -15,14 +15,12 @@ import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 public final class GboardWebClipboardSettingsFeature
         implements GboardPatchesSettingsContract.Feature {
     private static final String TAG = "GboardWebClipboard";
-    private static final String FALLBACK_ENTRY_TITLE = "Web Clipboard";
+    private static final String FALLBACK_ENTRY_TITLE = "u32.top Hub Sync";
     private static final String FALLBACK_ENTRY_SUMMARY =
-            "Zero-install clipboard sharing hosted by this phone. Open the same LAN page on"
-                    + " multiple devices to keep your phone and browsers in sync. Recommended:"
-                    + " turn on Quick Settings Tile.";
-    private static final String FALLBACK_ERROR_TITLE = "Web Clipboard settings unavailable";
+            "Sync clipboard across Pixel, Windows & u32.top/clip.";
+    private static final String FALLBACK_ERROR_TITLE = "Hub Sync settings unavailable";
     private static final String FALLBACK_ERROR_SUMMARY =
-            "The Web Clipboard settings screen failed to load. Reopen Gboard settings and try"
+            "The Hub Sync settings screen failed to load. Reopen Gboard settings and try"
                     + " again.";
 
     private String entryTitle = FALLBACK_ENTRY_TITLE;
