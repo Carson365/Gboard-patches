@@ -51,6 +51,31 @@ internal fun ensureManifestIntentFilter(
     }
 }
 
+internal fun ensureManifestViewUriIntentFilter(
+    document: Document,
+    component: Element,
+    scheme: String,
+    host: String,
+) {
+    val intentFilter = component.childElements("intent-filter").firstOrNull { filter ->
+        filter.childElements("action").any {
+            it.manifestAndroidAttribute("name") == "android.intent.action.VIEW"
+        } && filter.childElements("data").any {
+            it.manifestAndroidAttribute("scheme") == scheme &&
+                it.manifestAndroidAttribute("host") == host
+        }
+    } ?: document.createElement("intent-filter").also(component::appendChild)
+    ensureNamedManifestChild(document, intentFilter, "action", "android.intent.action.VIEW")
+    ensureNamedManifestChild(document, intentFilter, "category", "android.intent.category.DEFAULT")
+    ensureNamedManifestChild(document, intentFilter, "category", "android.intent.category.BROWSABLE")
+    val data = intentFilter.childElements("data").firstOrNull {
+        it.manifestAndroidAttribute("scheme") == scheme &&
+            it.manifestAndroidAttribute("host") == host
+    } ?: document.createElement("data").also(intentFilter::appendChild)
+    data.setManifestAndroidAttribute("scheme", scheme)
+    data.setManifestAndroidAttribute("host", host)
+}
+
 internal fun ensureManifestMetaData(
     document: Document,
     component: Element,

@@ -5,8 +5,10 @@ import android.content.SharedPreferences;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.Locale;
@@ -28,12 +30,17 @@ public final class WebClipboardPreferences {
             "pref_web_clipboard_loopback_ingress_token";
     public static final String PREF_KEY_HUB_ENABLED = "pref_u32_hub_enabled";
     public static final String PREF_KEY_HUB_URL = "pref_u32_hub_url";
+    public static final String PREF_KEY_WEB_URL = "pref_u32_web_url";
+    public static final String PREF_KEY_PAIRING_STATE = "pref_u32_pairing_state";
+    public static final String PREF_KEY_PAIRING_STATE_EXP = "pref_u32_pairing_state_exp";
     public static final String PREF_KEY_HUB_TOKEN = "pref_u32_hub_token";
     public static final String PREF_KEY_HUB_DEVICE = "pref_u32_hub_device";
     public static final String PREF_KEY_HUB_SYNC_SENSITIVE = "pref_u32_hub_sync_sensitive";
     public static final String PREF_KEY_HUB_LAST_TS_MS = "pref_u32_hub_last_ts_ms";
     public static final String PREF_KEY_HUB_E2EE_KEY = "pref_u32_hub_e2ee_key";
     public static final String DEFAULT_HUB_URL = "http://100.73.187.54:4180";
+    public static final String DEFAULT_WEB_URL = "https://u32.top";
+    private static final long PAIRING_STATE_TTL_MS = 600_000L;
 
     private static final String ANDROID_KEYSTORE_PROVIDER = "AndroidKeyStore";
     private static final String E2EE_WRAP_KEY_ALIAS = "u32_clip_e2ee_wrap_v1";
@@ -293,19 +300,127 @@ public final class WebClipboardPreferences {
         if (preferences != null) preferences.edit().putBoolean(PREF_KEY_HUB_ENABLED, enabled).commit();
     }
 
+    public static boolean isSecureOrTailscaleUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String s = rawUrl.trim();
+        if (s.isEmpty()) return false;
+        try {
+            URI uri = URI.create(s);
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            if (scheme == null || host == null || host.isEmpty() || uri.getRawUserInfo() != null) {
+                return false;
+            }
+            String lowerHost = host.toLowerCase(Locale.US);
+            if (lowerHost.startsWith("[") && lowerHost.endsWith("]")) {
+                lowerHost = lowerHost.substring(1, lowerHost.length() - 1);
+            }
+            while (lowerHost.endsWith(".")) {
+                lowerHost = lowerHost.substring(0, lowerHost.length() - 1);
+            }
+            if (lowerHost.isEmpty()) return false;
+            if ("https".equalsIgnoreCase(scheme)) return true;
+            if (!"http".equalsIgnoreCase(scheme)) return false;
+            if ("localhost".equals(lowerHost) || lowerHost.endsWith(".ts.net")) return true;
+            if ("::1".equals(lowerHost) || "0:0:0:0:0:0:0:1".equals(lowerHost)
+                    || lowerHost.startsWith("fd7a:115c:a1e0:")) {
+                return true;
+            }
+            String[] octets = lowerHost.split("\\.", -1);
+            if (octets.length == 4) {
+                int[] vals = new int[4];
+                for (int i = 0; i < 4; i++) {
+                    if (octets[i].isEmpty() || octets[i].length() > 3) return false;
+                    int v = Integer.parseInt(octets[i]);
+                    if (v < 0 || v > 255) return false;
+                    vals[i] = v;
+                }
+                return vals[0] == 127 || (vals[0] == 100 && vals[1] >= 64 && vals[1] <= 127);
+            }
+            return false;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private static String stripTrailingSlashes(String url) {
+        String s = url == null ? "" : url.trim();
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
     public static String getHubUrl(SharedPreferences preferences) {
         if (preferences == null) return DEFAULT_HUB_URL;
         Object raw = preferences.getAll().get(PREF_KEY_HUB_URL);
-        String s = raw instanceof String ? ((String) raw).trim() : DEFAULT_HUB_URL;
-        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        String s = stripTrailingSlashes(raw instanceof String ? (String) raw : DEFAULT_HUB_URL);
         return s.isEmpty() ? DEFAULT_HUB_URL : s;
     }
 
     public static void setHubUrl(SharedPreferences preferences, String url) {
         if (preferences == null) return;
-        String s = url == null ? DEFAULT_HUB_URL : url.trim();
-        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
-        preferences.edit().putString(PREF_KEY_HUB_URL, s.isEmpty() ? DEFAULT_HUB_URL : s).commit();
+        String s = stripTrailingSlashes(url);
+        if (s.isEmpty()) {
+            preferences.edit().putString(PREF_KEY_HUB_URL, DEFAULT_HUB_URL).commit();
+            return;
+        }
+        if (!isSecureOrTailscaleUrl(s)) {
+            throw new IllegalArgumentException(
+                    "Only https:// or Tailscale/localhost http:// URLs are allowed.");
+        }
+        preferences.edit().putString(PREF_KEY_HUB_URL, s).commit();
+    }
+
+    public static String getWebUrl(SharedPreferences preferences) {
+        if (preferences == null) return DEFAULT_WEB_URL;
+        Object raw = preferences.getAll().get(PREF_KEY_WEB_URL);
+        String s = stripTrailingSlashes(raw instanceof String ? (String) raw : DEFAULT_WEB_URL);
+        return s.isEmpty() ? DEFAULT_WEB_URL : s;
+    }
+
+    public static void setWebUrl(SharedPreferences preferences, String url) {
+        if (preferences == null) return;
+        String s = stripTrailingSlashes(url);
+        if (s.isEmpty()) {
+            preferences.edit().putString(PREF_KEY_WEB_URL, DEFAULT_WEB_URL).commit();
+            return;
+        }
+        if (!s.contains("://")) {
+            s = "https://" + s;
+        }
+        if (!isSecureOrTailscaleUrl(s)) {
+            throw new IllegalArgumentException(
+                    "Only https:// or Tailscale/localhost http:// URLs are allowed.");
+        }
+        preferences.edit().putString(PREF_KEY_WEB_URL, s).commit();
+    }
+
+    public static String issuePairingState(SharedPreferences preferences) {
+        byte[] raw = new byte[24];
+        LOOPBACK_INGRESS_TOKEN_RANDOM.nextBytes(raw);
+        String state = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        if (preferences != null) {
+            preferences.edit()
+                    .putString(PREF_KEY_PAIRING_STATE, state)
+                    .putLong(PREF_KEY_PAIRING_STATE_EXP, System.currentTimeMillis() + PAIRING_STATE_TTL_MS)
+                    .commit();
+        }
+        return state;
+    }
+
+    public static boolean validateAndConsumePairingState(SharedPreferences preferences, String incomingState) {
+        if (preferences == null) return false;
+        String expected = "";
+        long exp = 0L;
+        Object rawState = preferences.getAll().get(PREF_KEY_PAIRING_STATE);
+        if (rawState instanceof String s) expected = s;
+        Object rawExp = preferences.getAll().get(PREF_KEY_PAIRING_STATE_EXP);
+        if (rawExp instanceof Number n) exp = n.longValue();
+        preferences.edit().remove(PREF_KEY_PAIRING_STATE).remove(PREF_KEY_PAIRING_STATE_EXP).commit();
+        if (expected.isEmpty() || incomingState == null || incomingState.isEmpty()) return false;
+        if (System.currentTimeMillis() > exp) return false;
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                incomingState.getBytes(StandardCharsets.UTF_8));
     }
 
     public static String getHubToken(SharedPreferences preferences) {
@@ -362,9 +477,10 @@ public final class WebClipboardPreferences {
         }
         String trimmed = rawInput == null ? "" : rawInput.trim();
         if (trimmed.isEmpty()) {
-            throw new IllegalArgumentException("Paste a pairing bundle, u32k1_ key, or clip_ token.");
+            throw new IllegalArgumentException("Paste a pairing link, u32k1_ key, or clip_ token.");
         }
         String parsedHub = "";
+        String parsedWeb = "";
         String parsedToken = "";
         String parsedKey = "";
         String parsedDevice = "";
@@ -382,6 +498,8 @@ public final class WebClipboardPreferences {
                 String v = eq >= 0 ? urlDecodeUtf8(part.substring(eq + 1)) : "";
                 if ("hub".equalsIgnoreCase(k) || "url".equalsIgnoreCase(k)) {
                     parsedHub = v.trim();
+                } else if ("web".equalsIgnoreCase(k) || "web_url".equalsIgnoreCase(k)) {
+                    parsedWeb = v.trim();
                 } else if ("token".equalsIgnoreCase(k) || "tok".equalsIgnoreCase(k)) {
                     parsedToken = v.trim();
                 } else if ("key".equalsIgnoreCase(k) || "e2ee".equalsIgnoreCase(k)) {
@@ -394,6 +512,7 @@ public final class WebClipboardPreferences {
             try {
                 org.json.JSONObject obj = new org.json.JSONObject(trimmed);
                 parsedHub = obj.optString("hub", obj.optString("url", "")).trim();
+                parsedWeb = obj.optString("web", obj.optString("web_url", "")).trim();
                 parsedToken = obj.optString("token", obj.optString("tok", "")).trim();
                 parsedKey = obj.optString("key", obj.optString("room_key", "")).trim();
                 parsedDevice = obj.optString("device", obj.optString("device_name", "")).trim();
@@ -410,6 +529,14 @@ public final class WebClipboardPreferences {
             throw new IllegalArgumentException("Unrecognized format. Paste u32clip://pair?..., JSON, u32k1_..., or clip_....");
         }
 
+        if (!parsedHub.isEmpty() && !isSecureOrTailscaleUrl(parsedHub)) {
+            throw new IllegalArgumentException(
+                    "Only https:// or Tailscale/localhost http:// URLs are allowed for sync.");
+        }
+        if (!parsedWeb.isEmpty() && !isSecureOrTailscaleUrl(parsedWeb)) {
+            throw new IllegalArgumentException(
+                    "Only https:// or Tailscale/localhost http:// URLs are allowed for web.");
+        }
         if (!parsedKey.isEmpty()) {
             // Validate key before mutating any preference.
             U32ClipCrypto.decodeRoomKey(parsedKey);
@@ -421,6 +548,11 @@ public final class WebClipboardPreferences {
             setHubUrl(preferences, parsedHub);
             updated++;
             parts.add("Hub");
+        }
+        if (!parsedWeb.isEmpty()) {
+            setWebUrl(preferences, parsedWeb);
+            updated++;
+            parts.add("Web");
         }
         if (!parsedToken.isEmpty()) {
             setHubToken(preferences, parsedToken);

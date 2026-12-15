@@ -18,53 +18,67 @@ import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 
 public final class GboardWebClipboardSettingsFeatureTest {
     @Test
-    public void webServerPortRemainsEditableWhenWebClipboardIsDisabled() {
+    public void syncAddressesRemainEditableAndEnforceTransportSecurity() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         WebClipboardPreferences.setEnabled(preferences, false);
         CapturingHost host = new CapturingHost(preferences);
 
-        GboardPatchesSettingsContract.Screen screen =
-                new GboardWebClipboardSettingsFeature().buildScreen(host);
+        GboardPatchesSettingsContract.Screen connScreen =
+                GboardClipboardSyncSettingsSection.forTests().buildConnectionScreen(host, preferences);
 
         GboardPatchesSettingsContract.SelectorRow hubUrlRow =
-                findSelectorRow(screen, "Hub URL");
+                findSelectorRow(connScreen, "Sync Hub Address");
+        GboardPatchesSettingsContract.SelectorRow webUrlRow =
+                findSelectorRow(connScreen, "Server Web Address");
 
-        Assert.assertTrue("Hub URL row should remain editable when feature is off",
-                hubUrlRow.isEnabled());
+        Assert.assertTrue("Sync Hub Address should remain editable when off", hubUrlRow.isEnabled());
+        Assert.assertTrue("Server Web Address should remain editable when off", webUrlRow.isEnabled());
+
+        Assert.assertTrue(WebClipboardPreferences.isSecureOrTailscaleUrl("https://u32.top"));
+        Assert.assertTrue(WebClipboardPreferences.isSecureOrTailscaleUrl("http://100.73.187.54:4180"));
+        Assert.assertTrue(WebClipboardPreferences.isSecureOrTailscaleUrl("http://box.ts.net"));
+        Assert.assertTrue(WebClipboardPreferences.isSecureOrTailscaleUrl("http://localhost:4100"));
+        Assert.assertFalse(WebClipboardPreferences.isSecureOrTailscaleUrl("http://u32.top"));
+        Assert.assertFalse(WebClipboardPreferences.isSecureOrTailscaleUrl("http://192.168.1.25:4180"));
+
+        WebClipboardPreferences.setWebUrl(preferences, "clip.example.org");
+        Assert.assertEquals("https://clip.example.org", WebClipboardPreferences.getWebUrl(preferences));
     }
 
     @Test
-    public void headerCarriesTileRecommendationAndEnableRowDoesNotRepeatIt() {
+    public void pairingStateNonceConsumesOnceAndEnableRowHasNoRepeatedSummary() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         CapturingHost host = new CapturingHost(preferences);
 
+        String state = WebClipboardPreferences.issuePairingState(preferences);
+        Assert.assertTrue(WebClipboardPreferences.validateAndConsumePairingState(preferences, state));
+        Assert.assertFalse(WebClipboardPreferences.validateAndConsumePairingState(preferences, state));
+
         GboardPatchesSettingsContract.Screen screen =
                 new GboardWebClipboardSettingsFeature().buildScreen(host);
-
-        Assert.assertTrue(screen.getHeaderSummary().contains("Quick Settings Tile"));
-        Assert.assertTrue(screen.getHeaderSummary().contains("Recommended"));
+        Assert.assertTrue(screen.getHeaderSummary().contains("Sync clipboard"));
         Assert.assertEquals("",
                 ((GboardPatchesSettingsContract.ToggleRow) screen.getRows().get(0)).getSummary());
     }
 
     @Test
-    public void e2eeRowsDisplayFingerprintAndGenerateKeySavesValidRoomKey() {
+    public void recoveryKeyRowDisplaysMaskedStateAndGenerateSavesValidKey() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         CapturingHost host = new CapturingHost(preferences);
 
         GboardPatchesSettingsContract.Screen initial =
-                new GboardWebClipboardSettingsFeature().buildScreen(host);
+                GboardClipboardSyncSettingsSection.forTests().buildConnectionScreen(host, preferences);
         GboardPatchesSettingsContract.SelectorRow keyRow =
-                findSelectorRow(initial, "E2EE Room Key");
+                findSelectorRow(initial, "Recovery Encryption Key");
         Assert.assertEquals("Not set", keyRow.getCurrentValue());
 
         GboardPatchesSettingsContract.CommandRow generateRow = null;
         for (GboardPatchesSettingsContract.Row row : initial.getRows()) {
             if (row instanceof GboardPatchesSettingsContract.CommandRow cmd
-                    && "Generate New E2EE Room Key".equals(row.getTitle().toString())) {
+                    && "Generate New Recovery Key".equals(row.getTitle().toString())) {
                 generateRow = cmd;
                 break;
             }
@@ -73,37 +87,47 @@ public final class GboardWebClipboardSettingsFeatureTest {
         generateRow.getAction().run();
 
         Assert.assertTrue(WebClipboardPreferences.hasHubE2eeKey(preferences));
-        String kfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
-        Assert.assertEquals(16, kfp.length());
+        Assert.assertEquals(16, WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences).length());
 
         GboardPatchesSettingsContract.Screen updated =
-                new GboardWebClipboardSettingsFeature().buildScreen(host);
+                GboardClipboardSyncSettingsSection.forTests().buildConnectionScreen(host, preferences);
         GboardPatchesSettingsContract.SelectorRow updatedKeyRow =
-                findSelectorRow(updated, "E2EE Room Key");
-        Assert.assertTrue(updatedKeyRow.getCurrentValue().contains(kfp.substring(0, 8)));
+                findSelectorRow(updated, "Recovery Encryption Key");
+        Assert.assertEquals("Set", updatedKeyRow.getCurrentValue());
     }
 
     @Test
-    public void applyPairingBundleParsesU32ClipUriAndJsonAndEnablesHubSync() {
+    public void applyPairingBundleParsesU32ClipUriWithWebAndRejectsInsecureHttp() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         String key = dev.jason.gboardpatches.extension.webclipboard.U32ClipCrypto.generateRoomKey();
-        String uri = "u32clip://pair?hub=https%3A%2F%2Fu32.top&token=clip_abc123&key="
+        String uri = "u32clip://pair?hub=https%3A%2F%2Fu32.top&web=https%3A%2F%2Fu32.top&token=clip_abc123&key="
                 + key + "&device=Pixel+9+Pro+XL";
 
         WebClipboardPreferences.PairingResult res =
                 WebClipboardPreferences.applyPairingBundle(preferences, uri);
 
-        Assert.assertEquals(4, res.updatedFields);
+        Assert.assertEquals(5, res.updatedFields);
         Assert.assertTrue(WebClipboardPreferences.isHubEnabled(preferences));
         Assert.assertEquals("https://u32.top", WebClipboardPreferences.getHubUrl(preferences));
+        Assert.assertEquals("https://u32.top", WebClipboardPreferences.getWebUrl(preferences));
         Assert.assertEquals("clip_abc123", WebClipboardPreferences.getHubToken(preferences));
         Assert.assertEquals(key, WebClipboardPreferences.getHubE2eeKey(preferences));
         Assert.assertEquals("Pixel 9 Pro XL", WebClipboardPreferences.getHubDevice(preferences));
+
+        boolean rejected = false;
+        try {
+            WebClipboardPreferences.applyPairingBundle(
+                    preferences,
+                    "u32clip://pair?hub=http%3A%2F%2Fevil.example.com&token=clip_1");
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        Assert.assertTrue("Insecure non-Tailscale http URL must be rejected", rejected);
     }
 
     @Test
-    public void streamlinedScreenHasTwoSectionsAndCollapsesRuntimeRowsWhenOff() {
+    public void streamlinedScreenShowsCleanControlsWithoutDevJargon() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         WebClipboardPreferences.setHubEnabled(preferences, false);
@@ -111,14 +135,19 @@ public final class GboardWebClipboardSettingsFeatureTest {
 
         GboardPatchesSettingsContract.Screen offScreen =
                 new GboardWebClipboardSettingsFeature().buildScreen(host);
-        Assert.assertEquals(2, offScreen.getSections().size());
-        Assert.assertEquals(2, offScreen.getSections().get(0).getItems().size());
+        Assert.assertEquals(1, offScreen.getSections().size());
+        Assert.assertEquals(3, offScreen.getRows().size());
+        Assert.assertEquals(0, offScreen.getStatusBlocks().size());
 
+        String key = dev.jason.gboardpatches.extension.webclipboard.U32ClipCrypto.generateRoomKey();
+        WebClipboardPreferences.setHubToken(preferences, "clip_test123");
+        WebClipboardPreferences.setHubE2eeKey(preferences, key);
         WebClipboardPreferences.setHubEnabled(preferences, true);
-        GboardPatchesSettingsContract.Screen onScreen =
+        GboardPatchesSettingsContract.Screen pairedScreen =
                 new GboardWebClipboardSettingsFeature().buildScreen(host);
-        Assert.assertEquals(2, onScreen.getSections().size());
-        Assert.assertEquals(5, onScreen.getSections().get(0).getItems().size());
+        Assert.assertEquals(1, pairedScreen.getStatusBlocks().size());
+        Assert.assertFalse(pairedScreen.getStatusBlocks().get(0).getSummary().contains("kfp"));
+        Assert.assertEquals(5, pairedScreen.getRows().size());
     }
 
     private static GboardPatchesSettingsContract.SelectorRow findSelectorRow(

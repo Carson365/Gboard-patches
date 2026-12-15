@@ -55,22 +55,27 @@ final class GboardClipboardMetadataSettingsSection {
                         R.string.gboard_patches_pref_show_order_index_summary),
                 clipboardEnabled,
                 showOrderIndex,
-                value -> preferences.edit()
-                        .putBoolean(
-                                GboardClipboardSettings.PREF_KEY_CLIPBOARD_SHOW_ORDER_INDEX,
-                                value)
-                        .apply(),
+                value -> {
+                    preferences.edit()
+                            .putBoolean(
+                                    GboardClipboardSettings.PREF_KEY_CLIPBOARD_SHOW_ORDER_INDEX,
+                                    value)
+                            .apply();
+                    GboardPatchesSettingsContract.refresh(host);
+                },
                 buildOrderIndexPreview(context)));
-        rows.add(new GboardPatchesSettingsContract.SelectorRow(
-                GboardSettingsText.get(
-                        context,
-                        R.string.gboard_patches_pref_order_index_direction),
-                GboardSettingsText.get(
-                        context,
-                        R.string.gboard_patches_pref_order_index_direction_summary),
-                currentOrderIndexDirectionLabel(context, preferences),
-                clipboardEnabled && showOrderIndex,
-                () -> showOrderIndexDirectionDialog(host, preferences)));
+        if (showOrderIndex) {
+            rows.add(new GboardPatchesSettingsContract.SelectorRow(
+                    GboardSettingsText.get(
+                            context,
+                            R.string.gboard_patches_pref_order_index_direction),
+                    GboardSettingsText.get(
+                            context,
+                            R.string.gboard_patches_pref_order_index_direction_summary),
+                    currentOrderIndexDirectionLabel(context, preferences),
+                    clipboardEnabled,
+                    () -> showOrderIndexDirectionDialog(host, preferences)));
+        }
     }
 
     private void showOrderIndexDirectionDialog(GboardPatchesSettingsContract.FeatureHost host,

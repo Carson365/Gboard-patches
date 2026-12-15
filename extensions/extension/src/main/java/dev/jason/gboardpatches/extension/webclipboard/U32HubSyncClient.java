@@ -168,9 +168,10 @@ public final class U32HubSyncClient {
             return false;
         }
         SharedPreferences prefs = WebClipboardPreferences.preferences(context);
+        String hubUrl = WebClipboardPreferences.getHubUrl(prefs);
         return WebClipboardPreferences.isHubEnabled(prefs)
                 && !WebClipboardPreferences.getHubToken(prefs).isEmpty()
-                && !WebClipboardPreferences.getHubUrl(prefs).isEmpty()
+                && WebClipboardPreferences.isSecureOrTailscaleUrl(hubUrl)
                 && getCrypto(prefs) != null;
     }
 
@@ -965,7 +966,7 @@ public final class U32HubSyncClient {
                 String device = WebClipboardPreferences.getHubDevice(prefs);
                 if (!WebClipboardPreferences.isHubEnabled(prefs)
                         || token.isEmpty()
-                        || hubUrl.isEmpty()
+                        || !WebClipboardPreferences.isSecureOrTailscaleUrl(hubUrl)
                         || getCrypto(prefs) == null) {
                     break;
                 }
@@ -1485,6 +1486,9 @@ public final class U32HubSyncClient {
 
     static String httpRequest(String urlStr, String method, String token,
             String contentType, byte[] body, String sourceHeader, String fileNameHeader) throws Exception {
+        if (!WebClipboardPreferences.isSecureOrTailscaleUrl(urlStr)) {
+            throw new IllegalArgumentException("Blocked insecure non-Tailscale sync URL.");
+        }
         URL url = new URL(urlStr);
         String path = url.getPath();
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();

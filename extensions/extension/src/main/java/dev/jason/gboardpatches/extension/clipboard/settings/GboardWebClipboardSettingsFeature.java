@@ -8,19 +8,21 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import dev.jason.gboardpatches.extension.R;
 import dev.jason.gboardpatches.extension.settings.GboardPatchesFeatureAvailability;
 import dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract;
+import dev.jason.gboardpatches.extension.settings.GboardSettingsText;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 
 public final class GboardWebClipboardSettingsFeature
         implements GboardPatchesSettingsContract.Feature {
     private static final String TAG = "GboardWebClipboard";
-    private static final String FALLBACK_ENTRY_TITLE = "u32.top Hub Sync";
+    private static final String FALLBACK_ENTRY_TITLE = "Clipboard Sync";
     private static final String FALLBACK_ENTRY_SUMMARY =
-            "Sync clipboard across Pixel, Windows & u32.top/clip.";
-    private static final String FALLBACK_ERROR_TITLE = "Hub Sync settings unavailable";
+            "Sync clipboard across phone, computer, and the web.";
+    private static final String FALLBACK_ERROR_TITLE = "Clipboard Sync settings unavailable";
     private static final String FALLBACK_ERROR_SUMMARY =
-            "The Hub Sync settings screen failed to load. Reopen Gboard settings and try"
+            "The Clipboard Sync settings screen failed to load. Reopen Gboard settings and try"
                     + " again.";
 
     private String entryTitle = FALLBACK_ENTRY_TITLE;
@@ -54,7 +56,7 @@ public final class GboardWebClipboardSettingsFeature
             WebClipboardPreferences.ensureDefaults(preferences);
             return createSection(context).buildHomeScreen(host, preferences);
         } catch (Throwable throwable) {
-            Log.w(TAG, "Failed to render Web Clipboard settings screen", throwable);
+            Log.w(TAG, "Failed to render Clipboard Sync settings screen", throwable);
             return buildErrorScreen();
         }
     }
@@ -65,9 +67,17 @@ public final class GboardWebClipboardSettingsFeature
     }
 
     private void initializeText(Context context) {
-        GboardClipboardSyncSettingsSection section = createSection(context);
-        entryTitle = section.getEntryTitle();
-        entrySummary = section.getEntrySummary();
+        if (context == null) {
+            entryTitle = FALLBACK_ENTRY_TITLE;
+            entrySummary = FALLBACK_ENTRY_SUMMARY;
+            return;
+        }
+        entryTitle = GboardSettingsText.get(
+                context,
+                R.string.gboard_patches_clipboard_sync_title);
+        entrySummary = GboardSettingsText.get(
+                context,
+                R.string.gboard_patches_clipboard_sync_summary);
     }
 
     private GboardClipboardSyncSettingsSection createSection(Context context) {

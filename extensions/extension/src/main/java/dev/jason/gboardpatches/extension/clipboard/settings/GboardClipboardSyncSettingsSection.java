@@ -5,6 +5,8 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -19,11 +21,10 @@ import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 import dev.jason.gboardpatches.extension.webclipboard.WebClipboardTileController;
 
 final class GboardClipboardSyncSettingsSection {
-    private static final String HEADER_BADGE = "u32.top";
-    private static final String ENTRY_TITLE = "u32.top Hub Sync";
+    private static final String HEADER_BADGE = "Sync";
+    private static final String ENTRY_TITLE = "Clipboard Sync";
     private static final String HEADER_SUMMARY =
-            "Encrypted clipboard sync with Windows & u32.top/clip over Tailscale "
-                    + "(Quick Settings Tile Recommended for background live sync).";
+            "Sync clipboard across your phone, computer, and the web.";
 
     GboardClipboardSyncSettingsSection(Context context) {
     }
@@ -37,25 +38,24 @@ final class GboardClipboardSyncSettingsSection {
     }
 
     String getEntrySummary() {
-        return "Sync clipboard across Pixel, Windows & u32.top/clip.";
+        return "Sync clipboard across phone, computer, and the web.";
     }
 
     String getEntrySummary(Context context, SharedPreferences preferences) {
         WebClipboardPreferences.ensureDefaults(preferences);
         boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
-        String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
         String hubToken = WebClipboardPreferences.getHubToken(preferences);
         String e2eeKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
         if (!hubEnabled) {
-            return "Off. Tap to pair with u32.top/clip.";
+            return "Off";
         }
         if (hubToken.isEmpty() || e2eeKfp.isEmpty()) {
-            return "Setup incomplete — paste pairing bundle from u32.top/clip.";
+            return "Setup needed";
         }
         if (U32HubSyncClient.isSseRunning()) {
-            return "Live E2EE connected · kfp " + shortKfp(e2eeKfp);
+            return "Connected";
         }
-        return "Active E2EE (" + hubUrl + ")";
+        return "Ready";
     }
 
     GboardPatchesSettingsContract.Screen buildHomeScreen(
@@ -66,43 +66,40 @@ final class GboardClipboardSyncSettingsSection {
 
         boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
         boolean bgServiceEnabled = WebClipboardPreferences.isEnabled(preferences);
-        String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
+        String webUrl = WebClipboardPreferences.getWebUrl(preferences);
         String hubToken = WebClipboardPreferences.getHubToken(preferences);
         String hubDevice = WebClipboardPreferences.getHubDevice(preferences);
-        boolean hubSyncSensitive = WebClipboardPreferences.isHubSyncSensitive(preferences);
         boolean hasE2eeKey = WebClipboardPreferences.hasHubE2eeKey(preferences);
-        String e2eeKey = WebClipboardPreferences.getHubE2eeKey(preferences);
         String e2eeKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
-        boolean keyStoreWrapped = WebClipboardPreferences.isHubE2eeKeyStoreWrapped(preferences);
+        boolean paired = !hubToken.isEmpty() && !e2eeKfp.isEmpty();
 
-        String tokenMask = hubToken.isEmpty()
-                ? "Not set"
-                : (hubToken.length() > 10 ? hubToken.substring(0, 10) + "..." : "Set");
-        String e2eeMask;
-        if (!hasE2eeKey) {
-            e2eeMask = "Not set";
-        } else if (e2eeKfp.isEmpty()) {
-            e2eeMask = "Keystore error — re-enter";
-        } else {
-            e2eeMask = "Set · kfp " + shortKfp(e2eeKfp) + (keyStoreWrapped ? " (Hardware)" : "");
+        List<GboardPatchesSettingsContract.StatusBlock> statusBlocks = new ArrayList<>();
+        if (hubEnabled) {
+            if (!paired) {
+                String warnDetail = hasE2eeKey && e2eeKfp.isEmpty()
+                        ? "Recovery key unreadable — tap Connect Server to re-link."
+                        : "Tap Connect Server to sign in and link this keyboard.";
+                statusBlocks.add(new GboardPatchesSettingsContract.StatusBlock(
+                        "Not connected",
+                        warnDetail,
+                        GboardPatchesSettingsContract.StatusTone.WARNING));
+            } else {
+                String stateTitle = U32HubSyncClient.isSseRunning()
+                        ? "Connected"
+                        : "Ready to sync";
+                String stateDetail = U32HubSyncClient.isSseRunning()
+                        ? shortHost(webUrl) + " · " + hubDevice
+                        : "Syncs on copy & keyboard open · " + shortHost(webUrl);
+                statusBlocks.add(new GboardPatchesSettingsContract.StatusBlock(
+                        stateTitle,
+                        stateDetail,
+                        GboardPatchesSettingsContract.StatusTone.INFO));
+            }
         }
 
-        String statusText;
-        if (hubToken.isEmpty()) {
-            statusText = "Needs pairing bundle or device token";
-        } else if (hasE2eeKey && e2eeKfp.isEmpty()) {
-            statusText = "E2EE key unreadable — paste Room Key again";
-        } else if (e2eeKfp.isEmpty()) {
-            statusText = "Needs E2EE Room Key";
-        } else if (U32HubSyncClient.isSseRunning()) {
-            statusText = "Live SSE connected · kfp " + e2eeKfp;
-        } else {
-            statusText = "Active E2EE (on copy & keyboard open) · kfp " + e2eeKfp;
-        }
-
-        List<GboardPatchesSettingsContract.Row> syncRows = new ArrayList<>();
-        syncRows.add(new GboardPatchesSettingsContract.ToggleRow(
-                "Enable u32.top Hub Sync",
+        List<GboardPatchesSettingsContract.Row> rows = new ArrayList<>();
+        rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "Enable Clipboard Sync",
                 "",
                 true,
                 hubEnabled,
@@ -125,14 +122,284 @@ final class GboardClipboardSyncSettingsSection {
                     }
                     GboardPatchesSettingsContract.refresh(host);
                 }));
-        syncRows.add(new GboardPatchesSettingsContract.CommandRow(
-                "Paste Pairing Setup",
-                "Copy the setup bundle from u32.top/clip -> Setup, then tap here to configure everything at once.",
+
+        if (!paired) {
+            rows.add(new GboardPatchesSettingsContract.CommandRow(
+                    "Connect Server",
+                    "Sign in in your browser to link automatically.",
+                    true,
+                    () -> launchBrowserConnect(host, preferences)));
+        } else {
+            rows.add(new GboardPatchesSettingsContract.CommandRow(
+                    "Open Web Clipboard",
+                    shortHost(webUrl),
+                    true,
+                    () -> openWebClipboard(host, preferences)));
+            if (hubEnabled) {
+                rows.add(new GboardPatchesSettingsContract.CommandRow(
+                        "Sync Now",
+                        "Refresh latest clips",
+                        true,
+                        () -> U32HubSyncClient.pullSinceIfNeededAsync(context, true)));
+                rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                        "Background Live Sync",
+                        "Keep Quick Settings Tile active when Gboard is closed.",
+                        true,
+                        bgServiceEnabled,
+                        value -> {
+                            WebClipboardTileController.applyEnabled(context, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        }));
+            }
+        }
+
+        String connSummary = paired
+                ? shortHost(webUrl) + " · " + hubDevice
+                : "Server URL, manual setup & privacy";
+        ConnectionSettingsFeature connectionFeature = new ConnectionSettingsFeature(preferences);
+        rows.add(new GboardPatchesSettingsContract.NavigationRow(
+                "Connection & Security",
+                connSummary,
+                true,
+                () -> GboardPatchesSettingsContract.openFeature(host, connectionFeature)));
+
+        return new GboardPatchesSettingsContract.Screen(
+                ENTRY_TITLE,
+                HEADER_BADGE,
+                ENTRY_TITLE,
+                HEADER_SUMMARY,
+                statusBlocks,
+                Collections.singletonList(new GboardPatchesSettingsContract.Section(null, rows)),
+                GboardPatchesSettingsContract.RefreshPolicy.liveStatusOnly(1_000L),
+                GboardPatchesSettingsContract.PanelStyle.FLAT);
+    }
+
+    GboardPatchesSettingsContract.Screen buildConnectionScreen(
+            GboardPatchesSettingsContract.FeatureHost host,
+            SharedPreferences preferences) {
+        Context context = host.getContext();
+        WebClipboardPreferences.ensureDefaults(preferences);
+
+        boolean hubEnabled = WebClipboardPreferences.isHubEnabled(preferences);
+        String webUrl = WebClipboardPreferences.getWebUrl(preferences);
+        String hubUrl = WebClipboardPreferences.getHubUrl(preferences);
+        String hubToken = WebClipboardPreferences.getHubToken(preferences);
+        String hubDevice = WebClipboardPreferences.getHubDevice(preferences);
+        boolean hubSyncSensitive = WebClipboardPreferences.isHubSyncSensitive(preferences);
+        boolean hasE2eeKey = WebClipboardPreferences.hasHubE2eeKey(preferences);
+        String e2eeKey = WebClipboardPreferences.getHubE2eeKey(preferences);
+        String e2eeKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
+
+        String tokenMask = hubToken.isEmpty()
+                ? "Not set"
+                : (hubToken.length() > 10 ? hubToken.substring(0, 10) + "..." : "Set");
+        String e2eeMask;
+        if (!hasE2eeKey) {
+            e2eeMask = "Not set";
+        } else if (e2eeKfp.isEmpty()) {
+            e2eeMask = "Unreadable";
+        } else {
+            e2eeMask = "Set";
+        }
+
+        List<GboardPatchesSettingsContract.Row> connRows = new ArrayList<>();
+        connRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Connect Server",
+                "Sign in in your browser to link automatically.",
+                true,
+                () -> launchBrowserConnect(host, preferences)));
+        connRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Server Web Address",
+                "",
+                webUrl,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "Server Web Address",
+                        WebClipboardPreferences.DEFAULT_WEB_URL,
+                        webUrl,
+                        value -> {
+                            try {
+                                WebClipboardPreferences.setWebUrl(preferences, value);
+                                GboardPatchesSettingsContract.refresh(host);
+                            } catch (IllegalArgumentException invalid) {
+                                GboardPatchesSettingsContract.showMessage(host,
+                                        invalid.getMessage() != null
+                                                ? invalid.getMessage()
+                                                : "Use an https:// URL.");
+                            }
+                        })));
+        connRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Sync Hub Address",
+                "",
+                hubUrl,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "Sync Hub Address",
+                        WebClipboardPreferences.DEFAULT_HUB_URL,
+                        hubUrl,
+                        value -> {
+                            try {
+                                WebClipboardPreferences.setHubUrl(preferences, value);
+                                U32HubSyncClient.stopSse();
+                                if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                    U32HubSyncClient.startSseIfEnabled(context);
+                                }
+                                GboardPatchesSettingsContract.refresh(host);
+                            } catch (IllegalArgumentException invalid) {
+                                GboardPatchesSettingsContract.showMessage(host,
+                                        invalid.getMessage() != null
+                                                ? invalid.getMessage()
+                                                : "Use an https:// or Tailscale URL.");
+                            }
+                        })));
+        connRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Device Name",
+                "",
+                hubDevice,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "Device Name",
+                        "Pixel 9 Pro XL",
+                        hubDevice,
+                        value -> {
+                            WebClipboardPreferences.setHubDevice(preferences, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+        connRows.add(new GboardPatchesSettingsContract.ToggleRow(
+                "Sync Sensitive Clips",
+                "Off by default: skips passwords and OTP codes.",
+                true,
+                hubSyncSensitive,
+                value -> {
+                    WebClipboardPreferences.setHubSyncSensitive(preferences, value);
+                    GboardPatchesSettingsContract.refresh(host);
+                }));
+
+        List<GboardPatchesSettingsContract.Row> manualRows = new ArrayList<>();
+        manualRows.add(pastePairingRow(host, context, preferences));
+        manualRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Device Sync Token",
+                "",
+                tokenMask,
+                true,
+                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                        "Device Sync Token",
+                        "clip_...",
+                        hubToken,
+                        value -> {
+                            WebClipboardPreferences.setHubToken(preferences, value);
+                            U32HubSyncClient.stopSse();
+                            if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                U32HubSyncClient.startSseIfEnabled(context);
+                            }
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
+        manualRows.add(new GboardPatchesSettingsContract.SelectorRow(
+                "Recovery Encryption Key",
+                "",
+                e2eeMask,
+                true,
+                () -> GboardPatchesSettingsContract.showSecretInputDialog(host,
+                        "Recovery Encryption Key",
+                        "u32k1_... (leave blank to clear)",
+                        e2eeKey,
+                        value -> {
+                            try {
+                                WebClipboardPreferences.setHubE2eeKey(preferences, value);
+                                U32HubSyncClient.invalidateCryptoCache();
+                                if (!WebClipboardPreferences.getHubE2eeKey(preferences).isEmpty()) {
+                                    if (hubEnabled && !hubToken.isEmpty()) {
+                                        U32HubSyncClient.pullSinceIfNeededAsync(context, true);
+                                        if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                            U32HubSyncClient.startSseIfEnabled(context);
+                                        }
+                                    }
+                                } else {
+                                    U32HubSyncClient.stopSse();
+                                }
+                                GboardPatchesSettingsContract.refresh(host);
+                            } catch (IllegalArgumentException invalidKey) {
+                                GboardPatchesSettingsContract.showMessage(
+                                        host, "Invalid Recovery Key (must be u32k1_...).");
+                            }
+                        })));
+        manualRows.add(new GboardPatchesSettingsContract.CommandRow(
+                "Generate New Recovery Key",
+                "Replaces the local recovery key to share manually.",
+                true,
+                () -> {
+                    String generated = U32ClipCrypto.generateRoomKey();
+                    WebClipboardPreferences.setHubE2eeKey(preferences, generated);
+                    U32HubSyncClient.invalidateCryptoCache();
+                    GboardPatchesSettingsContract.refresh(host);
+                    GboardPatchesSettingsContract.showSecretInputDialog(host,
+                            "New Recovery Encryption Key",
+                            "u32k1_...",
+                            generated,
+                            value -> {
+                                try {
+                                    WebClipboardPreferences.setHubE2eeKey(preferences, value);
+                                    U32HubSyncClient.invalidateCryptoCache();
+                                    GboardPatchesSettingsContract.refresh(host);
+                                } catch (IllegalArgumentException invalidKey) {
+                                    GboardPatchesSettingsContract.showMessage(
+                                            host, "Invalid Recovery Key (must be u32k1_...).");
+                                }
+                            });
+                }));
+
+        return new GboardPatchesSettingsContract.Screen(
+                "Connection & Security",
+                HEADER_BADGE,
+                "Connection & Security",
+                "",
+                Collections.emptyList(),
+                Arrays.asList(
+                        new GboardPatchesSettingsContract.Section("Connection", connRows),
+                        new GboardPatchesSettingsContract.Section("Manual & Recovery", manualRows)),
+                GboardPatchesSettingsContract.RefreshPolicy.none(),
+                GboardPatchesSettingsContract.PanelStyle.FLAT);
+    }
+
+    private void launchBrowserConnect(
+            GboardPatchesSettingsContract.FeatureHost host,
+            SharedPreferences preferences) {
+        String webUrl = WebClipboardPreferences.getWebUrl(preferences);
+        if (!WebClipboardPreferences.isSecureOrTailscaleUrl(webUrl)) {
+            GboardPatchesSettingsContract.showMessage(
+                    host, "Only https:// or Tailscale/localhost http:// URLs are allowed.");
+            return;
+        }
+        String state = WebClipboardPreferences.issuePairingState(preferences);
+        String device = urlEncode(WebClipboardPreferences.getHubDevice(preferences));
+        String connectUrl = webUrl + "/clip?pair=gboard&device=" + device + "&state=" + state;
+        GboardPatchesSettingsContract.openExternalUrl(host, connectUrl);
+    }
+
+    private void openWebClipboard(
+            GboardPatchesSettingsContract.FeatureHost host,
+            SharedPreferences preferences) {
+        String webUrl = WebClipboardPreferences.getWebUrl(preferences);
+        if (!WebClipboardPreferences.isSecureOrTailscaleUrl(webUrl)) {
+            GboardPatchesSettingsContract.showMessage(
+                    host, "Only https:// or Tailscale/localhost http:// URLs are allowed.");
+            return;
+        }
+        GboardPatchesSettingsContract.openExternalUrl(host, webUrl + "/clip");
+    }
+
+    private GboardPatchesSettingsContract.CommandRow pastePairingRow(
+            GboardPatchesSettingsContract.FeatureHost host,
+            Context context,
+            SharedPreferences preferences) {
+        return new GboardPatchesSettingsContract.CommandRow(
+                "Paste Setup Link",
+                "Import u32clip://pair?..., JSON, or u32k1_ key from clipboard.",
                 true,
                 () -> {
                     String prefill = peekClipboardPairingCandidate(context);
                     GboardPatchesSettingsContract.showTextInputDialog(host,
-                            "Paste Pairing Setup",
+                            "Paste Setup Link",
                             "u32clip://pair?..., JSON, u32k1_..., or clip_...",
                             prefill,
                             value -> {
@@ -154,160 +421,54 @@ final class GboardClipboardSyncSettingsSection {
                                 } catch (IllegalArgumentException invalid) {
                                     GboardPatchesSettingsContract.showMessage(
                                             host,
-                                            invalid.getMessage() != null ? invalid.getMessage() : "Invalid pairing data.");
+                                            invalid.getMessage() != null ? invalid.getMessage() : "Invalid setup link.");
                                 }
                             });
-                }));
-        if (hubEnabled) {
-            syncRows.add(new GboardPatchesSettingsContract.DetailRow(
-                    "Sync Status",
-                    statusText,
-                    true,
-                    true));
-            syncRows.add(new GboardPatchesSettingsContract.CommandRow(
-                    "Sync Now",
-                    "Pull latest clips from " + hubUrl + " immediately.",
-                    !hubToken.isEmpty() && !e2eeKfp.isEmpty(),
-                    () -> U32HubSyncClient.pullSinceIfNeededAsync(context, true)));
-            syncRows.add(new GboardPatchesSettingsContract.ToggleRow(
-                    "Background Live SSE",
-                    "Keeps a persistent service & Quick Settings Tile active when Gboard is closed.",
-                    true,
-                    bgServiceEnabled,
-                    value -> {
-                        WebClipboardTileController.applyEnabled(context, value);
-                        GboardPatchesSettingsContract.refresh(host);
-                    }));
-        }
-
-        List<GboardPatchesSettingsContract.Row> advancedRows = new ArrayList<>();
-        advancedRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "E2EE Room Key",
-                "Shared u32k1_ key across Pixel, Windows & u32.top/clip.",
-                e2eeMask,
-                true,
-                () -> GboardPatchesSettingsContract.showSecretInputDialog(host,
-                        "E2EE Room Key",
-                        "u32k1_... (leave blank to clear)",
-                        e2eeKey,
-                        value -> {
-                            try {
-                                WebClipboardPreferences.setHubE2eeKey(preferences, value);
-                                U32HubSyncClient.invalidateCryptoCache();
-                                if (!WebClipboardPreferences.getHubE2eeKey(preferences).isEmpty()) {
-                                    if (hubEnabled && !hubToken.isEmpty()) {
-                                        U32HubSyncClient.pullSinceIfNeededAsync(context, true);
-                                        if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
-                                            U32HubSyncClient.startSseIfEnabled(context);
-                                        }
-                                    }
-                                } else {
-                                    U32HubSyncClient.stopSse();
-                                }
-                                GboardPatchesSettingsContract.refresh(host);
-                            } catch (IllegalArgumentException invalidKey) {
-                                GboardPatchesSettingsContract.showMessage(
-                                        host, "Invalid Room Key (must be u32k1_...).");
-                            }
-                        })));
-        advancedRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "Hub URL",
-                hubUrl,
-                hubUrl,
-                true,
-                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
-                        "u32.top Hub URL",
-                        WebClipboardPreferences.DEFAULT_HUB_URL,
-                        hubUrl,
-                        value -> {
-                            WebClipboardPreferences.setHubUrl(preferences, value);
-                            U32HubSyncClient.stopSse();
-                            if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
-                                U32HubSyncClient.startSseIfEnabled(context);
-                            }
-                            GboardPatchesSettingsContract.refresh(host);
-                        })));
-        advancedRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "Device Sync Token",
-                "Generated on u32.top/clip -> Setup.",
-                tokenMask,
-                true,
-                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
-                        "Device Sync Token",
-                        "clip_...",
-                        hubToken,
-                        value -> {
-                            WebClipboardPreferences.setHubToken(preferences, value);
-                            U32HubSyncClient.stopSse();
-                            if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
-                                U32HubSyncClient.startSseIfEnabled(context);
-                            }
-                            GboardPatchesSettingsContract.refresh(host);
-                        })));
-        advancedRows.add(new GboardPatchesSettingsContract.SelectorRow(
-                "Device Name",
-                hubDevice,
-                hubDevice,
-                true,
-                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
-                        "Device Name",
-                        "Pixel 9 Pro XL",
-                        hubDevice,
-                        value -> {
-                            WebClipboardPreferences.setHubDevice(preferences, value);
-                            GboardPatchesSettingsContract.refresh(host);
-                        })));
-        advancedRows.add(new GboardPatchesSettingsContract.CommandRow(
-                "Generate New E2EE Room Key",
-                "Creates and saves a fresh 256-bit u32k1_... key locally to share with other devices.",
-                true,
-                () -> {
-                    String generated = U32ClipCrypto.generateRoomKey();
-                    WebClipboardPreferences.setHubE2eeKey(preferences, generated);
-                    U32HubSyncClient.invalidateCryptoCache();
-                    GboardPatchesSettingsContract.refresh(host);
-                    GboardPatchesSettingsContract.showSecretInputDialog(host,
-                            "New E2EE Room Key",
-                            "u32k1_...",
-                            generated,
-                            value -> {
-                                try {
-                                    WebClipboardPreferences.setHubE2eeKey(preferences, value);
-                                    U32HubSyncClient.invalidateCryptoCache();
-                                    GboardPatchesSettingsContract.refresh(host);
-                                } catch (IllegalArgumentException invalidKey) {
-                                    GboardPatchesSettingsContract.showMessage(
-                                            host, "Invalid Room Key (must be u32k1_...).");
-                                }
-                            });
-                }));
-        advancedRows.add(new GboardPatchesSettingsContract.ToggleRow(
-                "Sync Sensitive Clips",
-                "Off by default: skips Android sensitive/OTP/password entries.",
-                true,
-                hubSyncSensitive,
-                value -> {
-                    WebClipboardPreferences.setHubSyncSensitive(preferences, value);
-                    GboardPatchesSettingsContract.refresh(host);
-                }));
-
-        return new GboardPatchesSettingsContract.Screen(
-                ENTRY_TITLE,
-                HEADER_BADGE,
-                ENTRY_TITLE,
-                HEADER_SUMMARY,
-                Collections.emptyList(),
-                Arrays.asList(
-                        new GboardPatchesSettingsContract.Section("Sync", syncRows),
-                        new GboardPatchesSettingsContract.Section("Encryption & Connection", advancedRows)),
-                GboardPatchesSettingsContract.RefreshPolicy.liveStatusOnly(1_000L));
+                });
     }
 
-    private static String shortKfp(String kfp) {
-        if (kfp == null || kfp.isEmpty()) {
+    private final class ConnectionSettingsFeature implements GboardPatchesSettingsContract.Feature {
+        private final SharedPreferences explicitPreferences;
+
+        ConnectionSettingsFeature(SharedPreferences explicitPreferences) {
+            this.explicitPreferences = explicitPreferences;
+        }
+
+        @Override
+        public String getEntryTitle() {
+            return "Connection & Security";
+        }
+
+        @Override
+        public String getEntrySummary() {
+            return "Server URL, manual setup & privacy.";
+        }
+
+        @Override
+        public GboardPatchesSettingsContract.Screen buildScreen(
+                GboardPatchesSettingsContract.FeatureHost host) {
+            SharedPreferences prefs = explicitPreferences != null
+                    ? explicitPreferences
+                    : WebClipboardPreferences.preferences(host.getContext());
+            return buildConnectionScreen(host, prefs);
+        }
+    }
+
+    private static String shortHost(String url) {
+        if (url == null || url.isEmpty()) {
             return "";
         }
-        return kfp.length() > 8 ? kfp.substring(0, 8) + "..." : kfp;
+        String s = url.replaceFirst("^https?://", "");
+        int slash = s.indexOf('/');
+        return slash >= 0 ? s.substring(0, slash) : s;
+    }
+
+    private static String urlEncode(String val) {
+        try {
+            return URLEncoder.encode(val == null ? "" : val, StandardCharsets.UTF_8.name());
+        } catch (Exception ignored) {
+            return "";
+        }
     }
 
     private static String peekClipboardPairingCandidate(Context context) {
