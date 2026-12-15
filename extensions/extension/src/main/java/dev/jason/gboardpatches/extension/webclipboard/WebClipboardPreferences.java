@@ -346,6 +346,114 @@ public final class WebClipboardPreferences {
         if (preferences != null) preferences.edit().putBoolean(PREF_KEY_HUB_SYNC_SENSITIVE, syncSensitive).commit();
     }
 
+    public static final class PairingResult {
+        public final int updatedFields;
+        public final String summary;
+
+        PairingResult(int updatedFields, String summary) {
+            this.updatedFields = updatedFields;
+            this.summary = summary;
+        }
+    }
+
+    public static PairingResult applyPairingBundle(SharedPreferences preferences, String rawInput) {
+        if (preferences == null) {
+            throw new IllegalArgumentException("Settings storage is unavailable.");
+        }
+        String trimmed = rawInput == null ? "" : rawInput.trim();
+        if (trimmed.isEmpty()) {
+            throw new IllegalArgumentException("Paste a pairing bundle, u32k1_ key, or clip_ token.");
+        }
+        String parsedHub = "";
+        String parsedToken = "";
+        String parsedKey = "";
+        String parsedDevice = "";
+
+        if (trimmed.regionMatches(true, 0, "u32clip://", 0, "u32clip://".length())) {
+            int qIdx = trimmed.indexOf('?');
+            if (qIdx < 0 || qIdx >= trimmed.length() - 1) {
+                throw new IllegalArgumentException("Pairing URI has no parameters.");
+            }
+            String query = trimmed.substring(qIdx + 1);
+            for (String part : query.split("&")) {
+                if (part.isEmpty()) continue;
+                int eq = part.indexOf('=');
+                String k = urlDecodeUtf8(eq >= 0 ? part.substring(0, eq) : part);
+                String v = eq >= 0 ? urlDecodeUtf8(part.substring(eq + 1)) : "";
+                if ("hub".equalsIgnoreCase(k) || "url".equalsIgnoreCase(k)) {
+                    parsedHub = v.trim();
+                } else if ("token".equalsIgnoreCase(k) || "tok".equalsIgnoreCase(k)) {
+                    parsedToken = v.trim();
+                } else if ("key".equalsIgnoreCase(k) || "e2ee".equalsIgnoreCase(k)) {
+                    parsedKey = v.trim();
+                } else if ("device".equalsIgnoreCase(k) || "dev".equalsIgnoreCase(k)) {
+                    parsedDevice = v.trim();
+                }
+            }
+        } else if (trimmed.startsWith("{")) {
+            try {
+                org.json.JSONObject obj = new org.json.JSONObject(trimmed);
+                parsedHub = obj.optString("hub", obj.optString("url", "")).trim();
+                parsedToken = obj.optString("token", obj.optString("tok", "")).trim();
+                parsedKey = obj.optString("key", obj.optString("room_key", "")).trim();
+                parsedDevice = obj.optString("device", obj.optString("device_name", "")).trim();
+            } catch (org.json.JSONException invalidJson) {
+                throw new IllegalArgumentException("Invalid JSON pairing payload.", invalidJson);
+            }
+        } else if (trimmed.startsWith("u32k1_")) {
+            parsedKey = trimmed;
+        } else if (trimmed.startsWith("clip_")) {
+            parsedToken = trimmed;
+        } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            parsedHub = trimmed;
+        } else {
+            throw new IllegalArgumentException("Unrecognized format. Paste u32clip://pair?..., JSON, u32k1_..., or clip_....");
+        }
+
+        if (!parsedKey.isEmpty()) {
+            // Validate key before mutating any preference.
+            U32ClipCrypto.decodeRoomKey(parsedKey);
+        }
+
+        int updated = 0;
+        java.util.List<String> parts = new java.util.ArrayList<>();
+        if (!parsedHub.isEmpty()) {
+            setHubUrl(preferences, parsedHub);
+            updated++;
+            parts.add("Hub");
+        }
+        if (!parsedToken.isEmpty()) {
+            setHubToken(preferences, parsedToken);
+            updated++;
+            parts.add("Token");
+        }
+        if (!parsedKey.isEmpty()) {
+            setHubE2eeKey(preferences, parsedKey);
+            updated++;
+            parts.add("Room Key");
+        }
+        if (!parsedDevice.isEmpty()) {
+            setHubDevice(preferences, parsedDevice);
+            updated++;
+            parts.add("Device");
+        }
+        if (updated == 0) {
+            throw new IllegalArgumentException("No pairing fields found in input.");
+        }
+        if (!parsedToken.isEmpty() || !parsedKey.isEmpty()) {
+            setHubEnabled(preferences, true);
+        }
+        return new PairingResult(updated, "Configured: " + String.join(", ", parts));
+    }
+
+    private static String urlDecodeUtf8(String value) {
+        try {
+            return java.net.URLDecoder.decode(value, StandardCharsets.UTF_8.name());
+        } catch (Throwable ignored) {
+            return value;
+        }
+    }
+
     public static long getHubLastTsMs(SharedPreferences preferences) {
         if (preferences == null) return 0L;
         Object raw = preferences.getAll().get(PREF_KEY_HUB_LAST_TS_MS);
