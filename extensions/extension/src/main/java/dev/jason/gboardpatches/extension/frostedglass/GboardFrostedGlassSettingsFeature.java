@@ -129,40 +129,40 @@ public final class GboardFrostedGlassSettingsFeature
                         GboardPatchesSettingsContract.refresh(host);
                         requestRestart(host);
                     }));
+            rows.add(new GboardPatchesSettingsContract.SliderRow(
+                    radiusTitle,
+                    radiusSummary,
+                    GboardFrostedGlassSettings.MIN_BLUR_STRENGTH,
+                    GboardFrostedGlassSettings.MAX_BLUR_STRENGTH,
+                    5,
+                    strength,
+                    enabled,
+                    value -> value == 0 ? "0 (Clear)" : Integer.toString(value),
+                    value -> {
+                        if (!GboardFrostedGlassSettings.writeBlurStrength(context, value)) {
+                            Log.w(TAG, "Failed to persist frosted glass radius");
+                        }
+                        GboardPatchesSettingsContract.refresh(host);
+                        requestRestart(host);
+                    })
+                    .setDefaultValue(GboardFrostedGlassSettings.DEFAULT_BLUR_STRENGTH, "Reset")
+                    .setRangeLabels("0", "100"));
+            addTransparencyRows(rows, host, context, enabled, false, transparencyMode, opacity);
+            addTransparencyRows(rows, host, context, enabled, true,
+                    GboardFrostedGlassSettings.readKeyTransparencyMode(preferences),
+                    GboardFrostedGlassSettings.readKeyCustomOpacity(preferences));
+            rows.add(new GboardPatchesSettingsContract.ToggleRow(
+                    seamlessTitle, seamlessSummary, enabled,
+                    GboardFrostedGlassSettings.readSeamlessNavBarEnabled(preferences), value -> {
+                        if (!GboardFrostedGlassSettings.writeSeamlessNavBarEnabled(context, value)) {
+                            Log.w(TAG, "Failed to persist seamless navigation bar state");
+                        }
+                        GboardPatchesSettingsContract.refresh(host);
+                        requestRestart(host);
+                    }));
             if (enabled) {
                 rows.add(new GboardPatchesSettingsContract.InfoRow(
                         transparencyHelpTitle, transparencyHelpSummary, true));
-                rows.add(new GboardPatchesSettingsContract.SliderRow(
-                        radiusTitle,
-                        radiusSummary,
-                        GboardFrostedGlassSettings.MIN_BLUR_STRENGTH,
-                        GboardFrostedGlassSettings.MAX_BLUR_STRENGTH,
-                        5,
-                        strength,
-                        true,
-                        value -> value == 0 ? "0 (Clear)" : Integer.toString(value),
-                        value -> {
-                            if (!GboardFrostedGlassSettings.writeBlurStrength(context, value)) {
-                                Log.w(TAG, "Failed to persist frosted glass radius");
-                            }
-                            GboardPatchesSettingsContract.refresh(host);
-                            requestRestart(host);
-                        })
-                        .setDefaultValue(GboardFrostedGlassSettings.DEFAULT_BLUR_STRENGTH, "Reset")
-                        .setRangeLabels("0", "100"));
-                addTransparencyRows(rows, host, context, true, false, transparencyMode, opacity);
-                addTransparencyRows(rows, host, context, true, true,
-                        GboardFrostedGlassSettings.readKeyTransparencyMode(preferences),
-                        GboardFrostedGlassSettings.readKeyCustomOpacity(preferences));
-                rows.add(new GboardPatchesSettingsContract.ToggleRow(
-                        seamlessTitle, seamlessSummary, true,
-                        GboardFrostedGlassSettings.readSeamlessNavBarEnabled(preferences), value -> {
-                            if (!GboardFrostedGlassSettings.writeSeamlessNavBarEnabled(context, value)) {
-                                Log.w(TAG, "Failed to persist seamless navigation bar state");
-                            }
-                            GboardPatchesSettingsContract.refresh(host);
-                            requestRestart(host);
-                        }));
                 boolean gpuKeepAlive = GboardFrostedGlassSettings.readGpuKeepAlive(preferences);
                 rows.add(new GboardPatchesSettingsContract.ToggleRow(
                         "Anti-flicker blur fix",
