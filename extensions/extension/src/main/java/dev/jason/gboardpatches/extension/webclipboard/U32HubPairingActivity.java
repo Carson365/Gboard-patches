@@ -86,7 +86,7 @@ public final class U32HubPairingActivity extends Activity {
             U32HubSyncClient.stopSse();
             GboardClipboardSnapshotReconciler.ensureInstalled(appContext);
             U32HubSyncClient.pullSinceIfNeededAsync(appContext, true);
-            if (WebClipboardPreferences.isEnabled(appContext)) {
+            if (WebClipboardPreferences.isEnabled(prefs)) {
                 WebClipboardTileController.applyEnabled(appContext, true);
             }
             Toast.makeText(this, "Clipboard Sync connected", Toast.LENGTH_SHORT).show();

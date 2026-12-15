@@ -95,7 +95,7 @@ class GboardWebClipboardRuntimePreservationTest {
     private companion object {
         // Includes U32HubPairingActivity, transport URL enforcement, and pairing state nonce.
         const val RUNTIME_JAVA_SHA256 =
-            "4F0681AAE696966882E7DCC7261BE61612F20CE3843C3A3D6AA78CF93CBA3BBF"
+            "1D0F852E6ABB49FDC5FA921F65612183CA409F4254B45F0AA1DAA006FD85AADD"
         const val PORTAL_ASSETS_SHA256 =
             "3147017DAFD4EAD595D833C0746A0E0636ACD0CFC55990AF0663E8C9830146A0"
         const val RESOURCE_SHA256 =
