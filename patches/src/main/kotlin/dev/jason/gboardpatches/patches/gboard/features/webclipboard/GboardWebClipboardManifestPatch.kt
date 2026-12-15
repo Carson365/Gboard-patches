@@ -7,6 +7,7 @@ import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestComponent
 import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestIntentFilter
 import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestMetaData
 import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestUsesPermission
+import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestViewUriIntentFilter
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesSettingsPatch
 import dev.jason.gboardpatches.patches.gboard.shared.setManifestAndroidAttribute
 import dev.jason.gboardpatches.patches.shared.Constants.COMPATIBILITY_GBOARD
