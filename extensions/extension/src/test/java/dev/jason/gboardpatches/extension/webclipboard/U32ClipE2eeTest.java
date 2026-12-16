@@ -252,6 +252,37 @@ public final class U32ClipE2eeTest {
     }
 
     @Test
+    public void syncCredentialSecretsNeverPushToHub() throws Exception {
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server = new BinaryTestHttpServer();
+        server.route("/clip/api/push", (req, out) -> {
+            requests.add(req.bodyText());
+            sendJson(out, 200, "{\"item\":{\"ts_ms\":1000}}");
+        });
+        server.route("/clip/api/edit", (req, out) -> {
+            requests.add(req.bodyText());
+            sendJson(out, 200, "{\"item\":{\"ts_ms\":1001}}");
+        });
+        server.start();
+
+        Context app = RuntimeEnvironment.getApplication();
+        configureHub(app, "http://127.0.0.1:" + server.port(), VECTOR_ROOT_KEY);
+
+        assertTrue(U32HubSyncClient.isSyncCredentialSecret(VECTOR_ROOT_KEY));
+        assertTrue(U32HubSyncClient.isSyncCredentialSecret("clip_0123456789abcdef0123456789abcdef"));
+        assertTrue(U32HubSyncClient.isSyncCredentialSecret("u32clip://pair?hub=https://u32.top&token=clip_123"));
+        assertFalse(U32HubSyncClient.isSyncCredentialSecret("hello world"));
+        assertFalse(U32HubSyncClient.isSyncCredentialSecret("u32k1_short"));
+
+        U32HubSyncClient.pushTextAsync(app, VECTOR_ROOT_KEY);
+        U32HubSyncClient.pushTextAsync(app, "clip_0123456789abcdef0123456789abcdef");
+        U32HubSyncClient.pushTextAsync(app, "u32clip://pair?hub=https://u32.top&token=clip_123");
+        U32HubSyncClient.pushEditAsync(app, "old normal", VECTOR_ROOT_KEY);
+        Thread.sleep(250);
+        assertTrue("Expected zero requests for sync credential secrets", requests.isEmpty());
+    }
+
+    @Test
     public void outboundTextEditDeleteAndImageUseWireV2WithZeroPlaintext() throws Exception {
         List<String> pushBodies = new CopyOnWriteArrayList<>();
         List<String> editBodies = new CopyOnWriteArrayList<>();

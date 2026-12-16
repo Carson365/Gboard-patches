@@ -311,9 +311,34 @@ public final class U32HubSyncClient {
         return DEDUPE_TRACKER.shouldSuppressPush(text, SystemClock.elapsedRealtime());
     }
 
+    static boolean isSyncCredentialSecret(String text) {
+        if (text == null) {
+            return false;
+        }
+        String trimmed = text.trim();
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if (trimmed.regionMatches(true, 0, "u32clip://pair?", 0, "u32clip://pair?".length())) {
+            return true;
+        }
+        if (trimmed.length() >= 26 && (trimmed.startsWith("u32k1_") || trimmed.startsWith("clip_"))) {
+            for (int i = 0; i < trimmed.length(); i++) {
+                if (Character.isWhitespace(trimmed.charAt(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
     public static void pushEditAsync(Context context, String oldText, String newText) {
         if (context == null || newText == null || newText.isEmpty()
                 || oldText == null || oldText.isEmpty()) {
+            return;
+        }
+        if (isSyncCredentialSecret(newText) || isSyncCredentialSecret(oldText)) {
             return;
         }
         Context app = appCtx(context);
@@ -379,7 +404,7 @@ public final class U32HubSyncClient {
     }
 
     public static void pushTextAsync(Context context, String text) {
-        if (context == null || text == null || text.isEmpty()) {
+        if (context == null || text == null || text.isEmpty() || isSyncCredentialSecret(text)) {
             return;
         }
         Context app = appCtx(context);

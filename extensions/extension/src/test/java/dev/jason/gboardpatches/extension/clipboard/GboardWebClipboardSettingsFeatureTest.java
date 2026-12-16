@@ -64,9 +64,10 @@ public final class GboardWebClipboardSettingsFeatureTest {
     }
 
     @Test
-    public void recoveryKeyRowDisplaysMaskedStateAndGenerateSavesValidKey() {
+    public void recoveryKeyRowGeneratesInDialogWithoutSavingUntilConfirmed() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
+        WebClipboardPreferences.setHubLastTsMs(preferences, 123456789L);
         CapturingHost host = new CapturingHost(preferences);
 
         GboardPatchesSettingsContract.Screen initial =
@@ -75,19 +76,33 @@ public final class GboardWebClipboardSettingsFeatureTest {
                 findSelectorRow(initial, "Recovery Encryption Key");
         Assert.assertEquals("Not set", keyRow.getCurrentValue());
 
-        GboardPatchesSettingsContract.CommandRow generateRow = null;
         for (GboardPatchesSettingsContract.Row row : initial.getRows()) {
-            if (row instanceof GboardPatchesSettingsContract.CommandRow cmd
-                    && "Generate New Recovery Key".equals(row.getTitle().toString())) {
-                generateRow = cmd;
-                break;
-            }
+            Assert.assertNotEquals("Generate New Recovery Key", row.getTitle().toString());
         }
-        Assert.assertNotNull(generateRow);
-        generateRow.getAction().run();
 
+        keyRow.getAction().run();
+        Assert.assertEquals("Generate new", host.lastSecretNeutralLabel);
+        Assert.assertNotNull(host.lastSecretGenerator);
+        Assert.assertNotNull(host.lastSecretConsumer);
+
+        String generated = host.lastSecretGenerator.generate();
+        Assert.assertTrue(generated.startsWith("u32k1_"));
+        Assert.assertFalse("Generating a candidate key must not save before Save",
+                WebClipboardPreferences.hasHubE2eeKey(preferences));
+
+        boolean rejected = false;
+        try {
+            host.lastSecretConsumer.accept("not-a-valid-key");
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        Assert.assertTrue("Invalid key must propagate IllegalArgumentException for inline dialog error", rejected);
+        Assert.assertFalse(WebClipboardPreferences.hasHubE2eeKey(preferences));
+
+        host.lastSecretConsumer.accept(generated);
         Assert.assertTrue(WebClipboardPreferences.hasHubE2eeKey(preferences));
         Assert.assertEquals(16, WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences).length());
+        Assert.assertEquals(0L, WebClipboardPreferences.getHubLastTsMs(preferences));
 
         GboardPatchesSettingsContract.Screen updated =
                 GboardClipboardSyncSettingsSection.forTests().buildConnectionScreen(host, preferences);
@@ -167,6 +182,9 @@ public final class GboardWebClipboardSettingsFeatureTest {
     private static final class CapturingHost extends dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsTestHost {
         private final SharedPreferences preferences;
         private final Context context;
+        private String lastSecretNeutralLabel;
+        private GboardPatchesSettingsContract.SecretGenerator lastSecretGenerator;
+        private GboardPatchesSettingsContract.TextValueConsumer lastSecretConsumer;
 
         private CapturingHost(SharedPreferences preferences) {
             this.preferences = preferences;
@@ -220,6 +238,15 @@ public final class GboardWebClipboardSettingsFeatureTest {
         @Override
         public void showTextInputDialog(String title, String hint, String initialValue,
                 GboardPatchesSettingsContract.TextValueConsumer consumer) {
+        }
+
+        @Override
+        public void showSecretInputDialog(String title, String hint, String initialValue,
+                String neutralLabel, GboardPatchesSettingsContract.SecretGenerator neutralGenerator,
+                GboardPatchesSettingsContract.TextValueConsumer consumer) {
+            this.lastSecretNeutralLabel = neutralLabel;
+            this.lastSecretGenerator = neutralGenerator;
+            this.lastSecretConsumer = consumer;
         }
 
         @Override

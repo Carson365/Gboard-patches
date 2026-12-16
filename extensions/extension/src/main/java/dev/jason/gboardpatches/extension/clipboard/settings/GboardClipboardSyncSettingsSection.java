@@ -192,9 +192,12 @@ final class GboardClipboardSyncSettingsSection {
         }
 
         List<GboardPatchesSettingsContract.Row> connRows = new ArrayList<>();
+        boolean isPaired = !hubToken.isEmpty() && !e2eeKfp.isEmpty();
         connRows.add(new GboardPatchesSettingsContract.CommandRow(
                 "Connect Server",
-                "Sign in in your browser to link automatically.",
+                isPaired
+                        ? "Re-link or sync your key from the browser."
+                        : "Sign in in your browser to link automatically.",
                 true,
                 () -> launchBrowserConnect(host, preferences)));
         connRows.add(new GboardPatchesSettingsContract.SelectorRow(
@@ -292,50 +295,30 @@ final class GboardClipboardSyncSettingsSection {
                         "Recovery Encryption Key",
                         "u32k1_... (leave blank to clear)",
                         e2eeKey,
+                        "Generate new",
+                        U32ClipCrypto::generateRoomKey,
                         value -> {
-                            try {
-                                WebClipboardPreferences.setHubE2eeKey(preferences, value);
-                                U32HubSyncClient.invalidateCryptoCache();
-                                if (!WebClipboardPreferences.getHubE2eeKey(preferences).isEmpty()) {
-                                    if (hubEnabled && !hubToken.isEmpty()) {
-                                        U32HubSyncClient.pullSinceIfNeededAsync(context, true);
-                                        if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
-                                            U32HubSyncClient.startSseIfEnabled(context);
-                                        }
-                                    }
-                                } else {
-                                    U32HubSyncClient.stopSse();
-                                }
-                                GboardPatchesSettingsContract.refresh(host);
-                            } catch (IllegalArgumentException invalidKey) {
-                                GboardPatchesSettingsContract.showMessage(
-                                        host, "Invalid Recovery Key (must be u32k1_...).");
+                            String previousKfp =
+                                    WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
+                            WebClipboardPreferences.setHubE2eeKey(preferences, value);
+                            String newKfp =
+                                    WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
+                            if (!newKfp.equals(previousKfp)) {
+                                WebClipboardPreferences.setHubLastTsMs(preferences, 0L);
                             }
-                        })));
-        manualRows.add(new GboardPatchesSettingsContract.CommandRow(
-                "Generate New Recovery Key",
-                "Replaces the local recovery key to share manually.",
-                true,
-                () -> {
-                    String generated = U32ClipCrypto.generateRoomKey();
-                    WebClipboardPreferences.setHubE2eeKey(preferences, generated);
-                    U32HubSyncClient.invalidateCryptoCache();
-                    GboardPatchesSettingsContract.refresh(host);
-                    GboardPatchesSettingsContract.showSecretInputDialog(host,
-                            "New Recovery Encryption Key",
-                            "u32k1_...",
-                            generated,
-                            value -> {
-                                try {
-                                    WebClipboardPreferences.setHubE2eeKey(preferences, value);
-                                    U32HubSyncClient.invalidateCryptoCache();
-                                    GboardPatchesSettingsContract.refresh(host);
-                                } catch (IllegalArgumentException invalidKey) {
-                                    GboardPatchesSettingsContract.showMessage(
-                                            host, "Invalid Recovery Key (must be u32k1_...).");
+                            U32HubSyncClient.invalidateCryptoCache();
+                            if (!newKfp.isEmpty()) {
+                                if (hubEnabled && !hubToken.isEmpty()) {
+                                    U32HubSyncClient.pullSinceIfNeededAsync(context, true);
+                                    if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                                        U32HubSyncClient.startSseIfEnabled(context);
+                                    }
                                 }
-                            });
-                }));
+                            } else {
+                                U32HubSyncClient.stopSse();
+                            }
+                            GboardPatchesSettingsContract.refresh(host);
+                        })));
 
         return new GboardPatchesSettingsContract.Screen(
                 "Connection & Security",
