@@ -21,41 +21,24 @@ import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 
 public final class GboardClipboardSettingsFeatureTest {
     @Test
-    public void clipboardRootScreenUsesMorpheSectionLayout() {
+    public void clipboardRootScreenUsesDeclutteredSectionLayout() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         GboardClipboardSettings.ensureDefaults(preferences);
         WebClipboardPreferences.ensureDefaults(preferences);
         CapturingHost host = new CapturingHost(preferences);
 
-        GboardPatchesSettingsContract.Screen screen =
-                new GboardClipboardSettingsFeature().buildScreen(host);
+        GboardClipboardSettingsFeature rootFeature = new GboardClipboardSettingsFeature();
+        GboardPatchesSettingsContract.Screen screen = rootFeature.buildScreen(host);
 
         List<GboardPatchesSettingsContract.Section> sections = screen.getSections();
+        Assert.assertEquals(Arrays.asList("Sync", "General"), sectionTitles(sections));
         Assert.assertEquals(
-                Arrays.asList("General", "Metadata", "Layout", "Retention", "Extensions"),
-                sectionTitles(sections));
-        Assert.assertEquals("ToggleRow", sections.get(0).getItems().get(0).getClass().getSimpleName());
-        Assert.assertEquals(4, sections.get(0).getItems().size());
-        GboardPatchesSettingsContract.ToggleRow selectAll =
-                (GboardPatchesSettingsContract.ToggleRow) sections.get(0).getItems().get(3);
-        Assert.assertEquals("Add a Select All button in edit mode", selectAll.getTitle());
-        Assert.assertFalse(selectAll.isChecked());
-        Assert.assertEquals("settings-previews/clipboard/select_all_in_edit_mode.png",
-                ((GboardPatchesSettingsContract.PreviewImage)
-                        selectAll.getPreviewSpec().getMediaItems().get(0)).getAssetPath());
-        selectAll.getToggleAction().accept(true);
-        GboardPatchesSettingsContract.Screen enabled =
-                new GboardClipboardSettingsFeature().buildScreen(host);
-        GboardPatchesSettingsContract.ToggleRow excludePinned =
-                (GboardPatchesSettingsContract.ToggleRow) enabled.getSections().get(0).getItems().get(4);
-        Assert.assertEquals("Exclude pinned clips", excludePinned.getTitle());
-        Assert.assertFalse(excludePinned.isChecked());
-        excludePinned.getToggleAction().accept(true);
-        Assert.assertTrue(GboardClipboardSettings.readExcludePinned(preferences));
-        selectAll.getToggleAction().accept(false);
-        Assert.assertEquals(4,
-                new GboardClipboardSettingsFeature().buildScreen(host).getSections().get(0)
-                        .getItems().size());
+                "NavigationRow",
+                sections.get(0).getItems().get(0).getClass().getSimpleName());
+        Assert.assertEquals(3, sections.get(1).getItems().size());
+        Assert.assertEquals("ToggleRow", sections.get(1).getItems().get(0).getClass().getSimpleName());
+        Assert.assertEquals("", ((GboardPatchesSettingsContract.ToggleRow) sections.get(1).getItems().get(0)).getSummary());
+
         GboardPatchesSettingsContract.ToggleRow sensitiveRow =
                 (GboardPatchesSettingsContract.ToggleRow) findRow(
                         screen,
@@ -74,80 +57,128 @@ public final class GboardClipboardSettingsFeatureTest {
                 "settings-previews/clipboard/show_sensitive_content_disabled.png",
                 ((GboardPatchesSettingsContract.PreviewImage)
                         sensitiveRow.getPreviewSpec().getMediaItems().get(1)).getAssetPath());
-        Assert.assertEquals(
-                "Enabled: original text",
-                sensitiveRow.getPreviewSpec().getMediaItems().get(0).getCaption());
-        Assert.assertEquals(
-                "Disabled: dots",
-                sensitiveRow.getPreviewSpec().getMediaItems().get(1).getCaption());
         Assert.assertTrue(preferences.contains(
                 GboardClipboardSettings.PREF_KEY_CLIPBOARD_SHOW_SENSITIVE_CONTENT));
         sensitiveRow.getToggleAction().accept(true);
         Assert.assertTrue(GboardClipboardSettings.readClipboardShowSensitiveContent(preferences));
+
+        GboardPatchesSettingsContract.NavigationRow customizeNav =
+                (GboardPatchesSettingsContract.NavigationRow) sections.get(1).getItems().get(2);
+        Assert.assertEquals("Card & History Options", customizeNav.getTitle().toString());
+        customizeNav.getAction().run();
+        Assert.assertSame(rootFeature.getCustomizeFeature(), host.openedFeature);
+
+        GboardPatchesSettingsContract.Screen custom =
+                rootFeature.getCustomizeFeature().buildScreen(host);
+        Assert.assertEquals(
+                Arrays.asList("Layout", "Retention", "Edit Mode"),
+                sectionTitles(custom.getSections()));
+        GboardPatchesSettingsContract.ToggleRow selectAll =
+                (GboardPatchesSettingsContract.ToggleRow) findRow(
+                        custom, "Add a Select All button in edit mode");
+        Assert.assertFalse(selectAll.isChecked());
+        Assert.assertEquals("settings-previews/clipboard/select_all_in_edit_mode.png",
+                ((GboardPatchesSettingsContract.PreviewImage)
+                        selectAll.getPreviewSpec().getMediaItems().get(0)).getAssetPath());
+        selectAll.getToggleAction().accept(true);
+        GboardPatchesSettingsContract.Screen customEnabled =
+                rootFeature.getCustomizeFeature().buildScreen(host);
+        GboardPatchesSettingsContract.ToggleRow excludePinned =
+                (GboardPatchesSettingsContract.ToggleRow) customEnabled.getSections().get(2)
+                        .getItems().get(1);
+        Assert.assertEquals("Exclude pinned clips", excludePinned.getTitle());
+        excludePinned.getToggleAction().accept(true);
+        Assert.assertTrue(GboardClipboardSettings.readExcludePinned(preferences));
+        selectAll.getToggleAction().accept(false);
+        Assert.assertEquals(1,
+                rootFeature.getCustomizeFeature().buildScreen(host).getSections().get(2)
+                        .getItems().size());
         Assert.assertEquals(
                 "ToggleRow",
-                findRow(screen, "Show only the first 1,000 characters")
+                findRow(custom, "Show only the first 1,000 characters")
                         .getClass().getSimpleName());
         Assert.assertEquals(
                 "SelectorRow",
-                findRow(screen, "Clipboard columns").getClass().getSimpleName());
+                findRow(custom, "Clipboard columns").getClass().getSimpleName());
         Assert.assertEquals(
                 "SelectorRow",
-                findRow(screen, "Clipboard Custom Character Limit")
+                findRow(custom, "Clipboard Custom Character Limit")
                         .getClass().getSimpleName());
-        Assert.assertEquals(
-                "NavigationRow",
-                sections.get(4).getItems().get(0).getClass().getSimpleName());
     }
 
     @Test
-    public void u32HubSyncReplacesLegacyWebClipboardLayoutCleanly() {
+    public void clipboardSyncUsesCleanConnectServerFlow() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         CapturingHost host = new CapturingHost(preferences);
 
-        GboardPatchesSettingsContract.Screen hubScreen =
+        GboardPatchesSettingsContract.Screen syncScreen =
                 new GboardClipboardSettingsFeature()
                         .getWebClipboardFeature()
                         .buildScreen(host);
 
-        List<GboardPatchesSettingsContract.Section> sections = hubScreen.getSections();
-        Assert.assertEquals(
-                Arrays.asList(
-                        "Sync",
-                        "Encryption & Connection"),
-                sectionTitles(sections));
+        Assert.assertEquals(1, syncScreen.getSections().size());
+        Assert.assertEquals(0, syncScreen.getStatusBlocks().size());
         GboardPatchesSettingsContract.ToggleRow enableRow =
-                (GboardPatchesSettingsContract.ToggleRow) findRow(hubScreen, "Enable u32.top Hub Sync");
+                (GboardPatchesSettingsContract.ToggleRow) findRow(syncScreen, "Enable Clipboard Sync");
         Assert.assertFalse(enableRow.isChecked());
+        GboardPatchesSettingsContract.CommandRow connectRow =
+                (GboardPatchesSettingsContract.CommandRow) findRow(syncScreen, "Connect Server");
+        connectRow.getAction().run();
+        Assert.assertNotNull(host.openedUrl);
+        Assert.assertTrue(host.openedUrl.startsWith("https://u32.top/clip?pair=gboard"));
+        Assert.assertTrue(host.openedUrl.contains("&state="));
         Assert.assertEquals(
-                "CommandRow",
-                findRow(hubScreen, "Paste Pairing Setup").getClass().getSimpleName());
-        enableRow.getToggleAction().accept(true);
-        Assert.assertTrue(WebClipboardPreferences.isHubEnabled(preferences));
+                "NavigationRow",
+                findRow(syncScreen, "Connection & Security").getClass().getSimpleName());
 
-        GboardPatchesSettingsContract.Screen enabledHubScreen =
+        String key = dev.jason.gboardpatches.extension.webclipboard.U32ClipCrypto.generateRoomKey();
+        WebClipboardPreferences.setHubToken(preferences, "clip_testtok");
+        WebClipboardPreferences.setHubE2eeKey(preferences, key);
+        WebClipboardPreferences.setHubEnabled(preferences, true);
+
+        GboardPatchesSettingsContract.Screen pairedScreen =
                 new GboardClipboardSettingsFeature()
                         .getWebClipboardFeature()
                         .buildScreen(host);
-        Assert.assertEquals(
-                "DetailRow",
-                findRow(enabledHubScreen, "Sync Status").getClass().getSimpleName());
-        Assert.assertEquals(
-                "CommandRow",
-                findRow(enabledHubScreen, "Sync Now").getClass().getSimpleName());
-        Assert.assertEquals(
-                "SelectorRow",
-                findRow(enabledHubScreen, "Device Sync Token").getClass().getSimpleName());
-        Assert.assertEquals(
-                "SelectorRow",
-                findRow(enabledHubScreen, "E2EE Room Key").getClass().getSimpleName());
+        Assert.assertEquals(1, pairedScreen.getStatusBlocks().size());
+        Assert.assertEquals(5, pairedScreen.getRows().size());
         Assert.assertEquals(
                 "CommandRow",
-                findRow(enabledHubScreen, "Generate New E2EE Room Key").getClass().getSimpleName());
+                findRow(pairedScreen, "Open Web Clipboard").getClass().getSimpleName());
+        Assert.assertEquals(
+                "CommandRow",
+                findRow(pairedScreen, "Sync Now").getClass().getSimpleName());
         Assert.assertEquals(
                 "ToggleRow",
-                findRow(enabledHubScreen, "Sync Sensitive Clips").getClass().getSimpleName());
+                findRow(pairedScreen, "Background Live Sync").getClass().getSimpleName());
+        Assert.assertEquals(
+                "NavigationRow",
+                findRow(pairedScreen, "Connection & Security").getClass().getSimpleName());
+
+        GboardPatchesSettingsContract.Screen connScreen =
+                GboardClipboardSyncSettingsSection.forTests().buildConnectionScreen(host, preferences);
+        Assert.assertEquals(
+                Arrays.asList("Connection", "Manual & Recovery"),
+                sectionTitles(connScreen.getSections()));
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(connScreen, "Server Web Address").getClass().getSimpleName());
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(connScreen, "Sync Hub Address").getClass().getSimpleName());
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(connScreen, "Device Sync Token").getClass().getSimpleName());
+        Assert.assertEquals(
+                "SelectorRow",
+                findRow(connScreen, "Recovery Encryption Key").getClass().getSimpleName());
+        Assert.assertEquals(
+                "CommandRow",
+                findRow(connScreen, "Generate New Recovery Key").getClass().getSimpleName());
+        Assert.assertEquals(
+                "ToggleRow",
+                findRow(connScreen, "Sync Sensitive Clips").getClass().getSimpleName());
     }
 
     private static List<String> sectionTitles(List<GboardPatchesSettingsContract.Section> sections) {
@@ -185,6 +216,7 @@ public final class GboardClipboardSettingsFeatureTest {
         private final SharedPreferences preferences;
         private final Context context;
         private GboardPatchesSettingsContract.Feature openedFeature;
+        private String openedUrl;
 
         private CapturingHost(SharedPreferences preferences) {
             this.preferences = preferences;
@@ -223,6 +255,11 @@ public final class GboardClipboardSettingsFeatureTest {
 
         @Override
         public void refresh() {
+        }
+
+        @Override
+        public void openExternalUrl(String url) {
+            openedUrl = url;
         }
 
         @Override

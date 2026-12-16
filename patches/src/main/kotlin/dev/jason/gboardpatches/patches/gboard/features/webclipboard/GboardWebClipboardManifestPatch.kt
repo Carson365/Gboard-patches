@@ -7,6 +7,7 @@ import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestComponent
 import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestIntentFilter
 import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestMetaData
 import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestUsesPermission
+import dev.jason.gboardpatches.patches.gboard.shared.ensureManifestViewUriIntentFilter
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesSettingsPatch
 import dev.jason.gboardpatches.patches.gboard.shared.setManifestAndroidAttribute
 import dev.jason.gboardpatches.patches.shared.Constants.COMPATIBILITY_GBOARD
@@ -111,6 +112,18 @@ internal fun applyGboardWebClipboardManifest(document: Document) {
         WEB_CLIPBOARD_PACKAGE_REPLACED_RECEIVER_CLASS,
     ).apply { setManifestAndroidAttribute("exported", "false") }
     ensureManifestIntentFilter(document, packageReplacedReceiver, ACTION_MY_PACKAGE_REPLACED)
+
+    val hubPairingActivity = ensureManifestComponent(
+        document,
+        application,
+        "activity",
+        U32_HUB_PAIRING_ACTIVITY_CLASS,
+    ).apply {
+        setManifestAndroidAttribute("exported", "true")
+        setManifestAndroidAttribute("launchMode", "singleTask")
+        setManifestAndroidAttribute("theme", "@android:style/Theme.Translucent.NoTitleBar")
+    }
+    ensureManifestViewUriIntentFilter(document, hubPairingActivity, "u32clip", "pair")
 }
 
 context(context: ResourcePatchContext)
@@ -148,6 +161,8 @@ private const val WEB_CLIPBOARD_TILE_SERVICE_CLASS =
     "dev.jason.gboardpatches.extension.webclipboard.WebClipboardTileService"
 private const val WEB_CLIPBOARD_PACKAGE_REPLACED_RECEIVER_CLASS =
     "dev.jason.gboardpatches.extension.webclipboard.WebClipboardPackageReplacedReceiver"
+private const val U32_HUB_PAIRING_ACTIVITY_CLASS =
+    "dev.jason.gboardpatches.extension.webclipboard.U32HubPairingActivity"
 private const val ACTION_QS_TILE = "android.service.quicksettings.action.QS_TILE"
 private const val ACTION_QS_TILE_PREFERENCES =
     "android.service.quicksettings.action.QS_TILE_PREFERENCES"
