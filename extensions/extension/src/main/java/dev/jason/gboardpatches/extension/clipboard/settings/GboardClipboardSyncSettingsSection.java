@@ -274,7 +274,7 @@ final class GboardClipboardSyncSettingsSection {
                 "",
                 tokenMask,
                 true,
-                () -> GboardPatchesSettingsContract.showTextInputDialog(host,
+                () -> GboardPatchesSettingsContract.showSecretInputDialog(host,
                         "Device Sync Token",
                         "clip_...",
                         hubToken,

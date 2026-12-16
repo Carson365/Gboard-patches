@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-16T20:17:00",
-  "description": "### Recovery Key UX Fix, Smarter Pairing Prompts & Credential Sync Guard (v4.7.0-u32.28)\n\n* **In-Dialog Key Generation & Fixed Masking:** removed the separate `Generate New Recovery Key` row and moved `Generate new` into `Recovery Encryption Key` (does not save until `Save` is tapped), fixed `setSingleLine` ordering so keys always start masked, preserved inline validation errors, and reset the sync watermark on manual key change\n* **Smarter Browser Handoff:** `U32HubPairingActivity` skips redundant prompts when incoming link credentials already match, clarifies `Switch Sync Key?` vs `Connect Clipboard Sync?`, and dismisses stale settings dialogs across browser round-trips\n* **Credential Sync Guard:** blocks raw `u32k1_` recovery keys, `clip_` tokens, and `u32clip://pair` URIs from being uploaded to clipboard history\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.28/patches-4.7.0-u32.28.mpp",
+  "created_at": "2026-12-16T22:18:00",
+  "description": "### 2-Phase Browser Pairing Claim & Masked Sync Token (v4.7.0-u32.29)\n\n* **2-Phase `Link Gboard` Claim:** `U32HubPairingActivity` now exchanges one-time `pair_code` links via `/clip/api/pair/claim` using Gboard's configured device name **only after** tapping `Connect` — tapping `Cancel` never adds a device or token on the server\n* **Masked Device Sync Token:** `Device Sync Token` now uses the masked secret input dialog with a `Show` toggle, matching `Recovery Encryption Key`\n* **Includes `v4.7.0-u32.28` fixes:** consolidated `Generate new` inside `Recovery Encryption Key` without saving before `Save`, fixed secret field initial masking, blocked credential secrets from clipboard history, and auto-dismissed stale settings dialogs across browser round-trips\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.29/patches-4.7.0-u32.29.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.28"
+  "version": "4.7.0-u32.29"
 }

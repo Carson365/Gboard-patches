@@ -93,9 +93,9 @@ class GboardWebClipboardRuntimePreservationTest {
     }
 
     private companion object {
-        // Includes U32HubPairingActivity key-switch/idempotency logic and credential secret push filter.
+        // Includes U32HubPairingActivity 2-phase pair_code claim, key-switch prompt, and secret filter.
         const val RUNTIME_JAVA_SHA256 =
-            "1FFA4DCC1E187517C3738C465917F1861DD30B464F560FF86E699099C030E441"
+            "3FA6A11FBE60F067E05C5491016FC86B57DEDDFF0489F24AE0482E4237B85B93"
         const val PORTAL_ASSETS_SHA256 =
             "3147017DAFD4EAD595D833C0746A0E0636ACD0CFC55990AF0663E8C9830146A0"
         const val RESOURCE_SHA256 =

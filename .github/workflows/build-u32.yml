@@ -31,11 +31,24 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
 
+      - name: Configure Morphe GitHub Packages credentials
+        env:
+          GPR_USER: ${{ github.repository_owner }}
+          GPR_KEY: ${{ secrets.MORPHE_PACKAGES_TOKEN }}
+        run: |
+          if [ -n "$GPR_KEY" ]; then
+            mkdir -p "$HOME/.gradle"
+            {
+              echo "gpr.user=$GPR_USER"
+              echo "gpr.key=$GPR_KEY"
+            } >> "$HOME/.gradle/gradle.properties"
+          fi
+
       - name: Build & Test
         env:
           GITHUB_ACTOR: ${{ github.repository_owner }}
           GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN }}
-        run: ./gradlew :extensions:extension:test :patches:test :patches:buildAndroid generatePatchesList
+        run: ./gradlew :extensions:extension:test :patches:test :patches:buildAndroid generatePatchesList --console=plain
 
       - name: Upload Morphe Bundle Artifact
         uses: actions/upload-artifact@v4
