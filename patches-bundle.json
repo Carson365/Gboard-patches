@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-15T02:21:00",
-  "description": "### Streamlined UI & 1-Paste Pairing (v4.7.0-u32.25)\n\nCleaner, less cluttered Gboard settings matching the redesigned `u32.top/clip` web UI:\n\n* **1-Paste Pairing Setup:** paste `u32clip://pair?...`, JSON, `u32k1_...`, or `clip_...` directly in `u32.top Hub Sync` (pre-filled from clipboard when detected) to configure Hub URL, token, E2EE room key, and device name at once\n* **Simpler Hub Sync screen:** consolidated into 2 sections (`Sync` and `Encryption & Connection`), unified status + `kfp` row, and collapsed runtime rows when disabled\n* **Cleaner Frosted Glass settings:** blur strength uses a smooth `0–100` slider instead of a numeric text dialog, anti-flicker options use concise user-facing labels, and extra rows stay hidden until enabled\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.25/patches-4.7.0-u32.25.mpp",
+  "created_at": "2026-12-15T23:05:00",
+  "description": "### 1-Tap Browser Pairing, Zero-Password Passkey Sync & Decluttered Clipboard UI (v4.7.0-u32.26)\n\n* **1-Tap Connect Server:** tap `Connect Server` in `Clipboard Sync` to sign in via Firefox/browser and automatically return via `u32clip://pair` with zero copy-paste\n* **Cleaner Clipboard & Sync Screens:** tucked card layout, metadata badges, and retention limits into `Card & History Options`, and moved URLs/tokens/recovery keys into `Connection & Security` with zero dev jargon\n* **Transport Security:** enforces HTTPS (or Tailscale/localhost) for all sync and web server addresses\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.26/patches-4.7.0-u32.26.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.25"
+  "version": "4.7.0-u32.26"
 }
