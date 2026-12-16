@@ -73,34 +73,23 @@ final class GboardClipboardSyncSettingsSection {
         String e2eeKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
         boolean paired = !hubToken.isEmpty() && !e2eeKfp.isEmpty();
 
-        List<GboardPatchesSettingsContract.StatusBlock> statusBlocks = new ArrayList<>();
-        if (hubEnabled) {
-            if (!paired) {
-                String warnDetail = hasE2eeKey && e2eeKfp.isEmpty()
-                        ? "Recovery key unreadable — tap Connect Server to re-link."
-                        : "Tap Connect Server to sign in and link this keyboard.";
-                statusBlocks.add(new GboardPatchesSettingsContract.StatusBlock(
-                        "Not connected",
-                        warnDetail,
-                        GboardPatchesSettingsContract.StatusTone.WARNING));
-            } else {
-                String stateTitle = U32HubSyncClient.isSseRunning()
-                        ? "Connected"
-                        : "Ready to sync";
-                String stateDetail = U32HubSyncClient.isSseRunning()
-                        ? shortHost(webUrl) + " · " + hubDevice
-                        : "Syncs on copy & keyboard open · " + shortHost(webUrl);
-                statusBlocks.add(new GboardPatchesSettingsContract.StatusBlock(
-                        stateTitle,
-                        stateDetail,
-                        GboardPatchesSettingsContract.StatusTone.INFO));
-            }
+        String primarySummary;
+        if (!hubEnabled) {
+            primarySummary = paired ? "Off · linked to " + shortHost(webUrl) : "Off";
+        } else if (!paired) {
+            primarySummary = hasE2eeKey && e2eeKfp.isEmpty()
+                    ? "Recovery key unreadable — tap Connect Server below"
+                    : "Not connected — tap Connect Server below";
+        } else if (U32HubSyncClient.isSseRunning()) {
+            primarySummary = "Connected · " + shortHost(webUrl) + " · " + hubDevice;
+        } else {
+            primarySummary = "Active · syncs on copy & open (" + shortHost(webUrl) + ")";
         }
 
         List<GboardPatchesSettingsContract.Row> rows = new ArrayList<>();
         rows.add(new GboardPatchesSettingsContract.ToggleRow(
-                "Enable Clipboard Sync",
-                "",
+                ENTRY_TITLE,
+                primarySummary,
                 true,
                 hubEnabled,
                 value -> {
@@ -154,8 +143,8 @@ final class GboardClipboardSyncSettingsSection {
         }
 
         String connSummary = paired
-                ? shortHost(webUrl) + " · " + hubDevice
-                : "Server URL, manual setup & privacy";
+                ? "Server addresses, keys & privacy"
+                : "Manual setup, server URL & privacy";
         ConnectionSettingsFeature connectionFeature = new ConnectionSettingsFeature(preferences);
         rows.add(new GboardPatchesSettingsContract.NavigationRow(
                 "Connection & Security",
@@ -168,7 +157,7 @@ final class GboardClipboardSyncSettingsSection {
                 HEADER_BADGE,
                 ENTRY_TITLE,
                 HEADER_SUMMARY,
-                statusBlocks,
+                Collections.emptyList(),
                 Collections.singletonList(new GboardPatchesSettingsContract.Section(null, rows)),
                 GboardPatchesSettingsContract.RefreshPolicy.liveStatusOnly(1_000L),
                 GboardPatchesSettingsContract.PanelStyle.FLAT);
@@ -372,7 +361,9 @@ final class GboardClipboardSyncSettingsSection {
         }
         String state = WebClipboardPreferences.issuePairingState(preferences);
         String device = urlEncode(WebClipboardPreferences.getHubDevice(preferences));
-        String connectUrl = webUrl + "/clip?pair=gboard&device=" + device + "&state=" + state;
+        String kfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(preferences);
+        String connectUrl = webUrl + "/clip?pair=gboard&device=" + device + "&state=" + state
+                + (kfp.isEmpty() ? "" : "&kfp=" + urlEncode(kfp));
         GboardPatchesSettingsContract.openExternalUrl(host, connectUrl);
     }
 

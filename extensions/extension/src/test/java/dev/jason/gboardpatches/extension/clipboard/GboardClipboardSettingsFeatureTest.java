@@ -31,13 +31,13 @@ public final class GboardClipboardSettingsFeatureTest {
         GboardPatchesSettingsContract.Screen screen = rootFeature.buildScreen(host);
 
         List<GboardPatchesSettingsContract.Section> sections = screen.getSections();
-        Assert.assertEquals(Arrays.asList("Sync", "General"), sectionTitles(sections));
+        Assert.assertEquals(Arrays.asList("General", "Sync"), sectionTitles(sections));
+        Assert.assertEquals(3, sections.get(0).getItems().size());
+        Assert.assertEquals("ToggleRow", sections.get(0).getItems().get(0).getClass().getSimpleName());
+        Assert.assertEquals("", ((GboardPatchesSettingsContract.ToggleRow) sections.get(0).getItems().get(0)).getSummary());
         Assert.assertEquals(
                 "NavigationRow",
-                sections.get(0).getItems().get(0).getClass().getSimpleName());
-        Assert.assertEquals(3, sections.get(1).getItems().size());
-        Assert.assertEquals("ToggleRow", sections.get(1).getItems().get(0).getClass().getSimpleName());
-        Assert.assertEquals("", ((GboardPatchesSettingsContract.ToggleRow) sections.get(1).getItems().get(0)).getSummary());
+                sections.get(1).getItems().get(0).getClass().getSimpleName());
 
         GboardPatchesSettingsContract.ToggleRow sensitiveRow =
                 (GboardPatchesSettingsContract.ToggleRow) findRow(
@@ -63,7 +63,7 @@ public final class GboardClipboardSettingsFeatureTest {
         Assert.assertTrue(GboardClipboardSettings.readClipboardShowSensitiveContent(preferences));
 
         GboardPatchesSettingsContract.NavigationRow customizeNav =
-                (GboardPatchesSettingsContract.NavigationRow) sections.get(1).getItems().get(2);
+                (GboardPatchesSettingsContract.NavigationRow) sections.get(0).getItems().get(2);
         Assert.assertEquals("Card & History Options", customizeNav.getTitle().toString());
         customizeNav.getAction().run();
         Assert.assertSame(rootFeature.getCustomizeFeature(), host.openedFeature);
@@ -107,6 +107,39 @@ public final class GboardClipboardSettingsFeatureTest {
     }
 
     @Test
+    public void syncChipReadsStateFromWebClipboardPreferencesFileAndIncludesKfpWhenPaired() {
+        InMemorySharedPreferences clipboardPrefs = new InMemorySharedPreferences();
+        InMemorySharedPreferences webPrefs = new InMemorySharedPreferences();
+        GboardClipboardSettings.ensureDefaults(clipboardPrefs);
+        WebClipboardPreferences.ensureDefaults(webPrefs);
+        String key = dev.jason.gboardpatches.extension.webclipboard.U32ClipCrypto.generateRoomKey();
+        WebClipboardPreferences.setHubToken(webPrefs, "clip_sep");
+        WebClipboardPreferences.setHubE2eeKey(webPrefs, key);
+        WebClipboardPreferences.setHubEnabled(webPrefs, true);
+
+        Map<String, InMemorySharedPreferences> byFile = new HashMap<>();
+        byFile.put(GboardClipboardSettings.PREF_FILE, clipboardPrefs);
+        byFile.put(WebClipboardPreferences.PREF_FILE, webPrefs);
+        CapturingHost host = new CapturingHost(clipboardPrefs, byFile);
+
+        GboardPatchesSettingsContract.Screen rootScreen =
+                new GboardClipboardSettingsFeature().buildScreen(host);
+        List<GboardPatchesSettingsContract.Section> sections = rootScreen.getSections();
+        Assert.assertEquals("Sync", sections.get(1).getTitle());
+        GboardPatchesSettingsContract.NavigationRow syncRow =
+                (GboardPatchesSettingsContract.NavigationRow) sections.get(1).getItems().get(0);
+        Assert.assertEquals("Ready", syncRow.getSummary());
+
+        GboardPatchesSettingsContract.Screen connScreen =
+                GboardClipboardSyncSettingsSection.forTests().buildConnectionScreen(host, webPrefs);
+        GboardPatchesSettingsContract.CommandRow reconnectRow =
+                (GboardPatchesSettingsContract.CommandRow) findRow(connScreen, "Connect Server");
+        reconnectRow.getAction().run();
+        Assert.assertTrue(host.openedUrl.contains("&kfp="
+                + WebClipboardPreferences.getHubE2eeKeyFingerprint(webPrefs)));
+    }
+
+    @Test
     public void clipboardSyncUsesCleanConnectServerFlow() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
@@ -119,9 +152,10 @@ public final class GboardClipboardSettingsFeatureTest {
 
         Assert.assertEquals(1, syncScreen.getSections().size());
         Assert.assertEquals(0, syncScreen.getStatusBlocks().size());
-        GboardPatchesSettingsContract.ToggleRow enableRow =
-                (GboardPatchesSettingsContract.ToggleRow) findRow(syncScreen, "Enable Clipboard Sync");
-        Assert.assertFalse(enableRow.isChecked());
+        GboardPatchesSettingsContract.ToggleRow primaryRow =
+                (GboardPatchesSettingsContract.ToggleRow) findRow(syncScreen, "Clipboard Sync");
+        Assert.assertFalse(primaryRow.isChecked());
+        Assert.assertEquals("Off", primaryRow.getSummary());
         GboardPatchesSettingsContract.CommandRow connectRow =
                 (GboardPatchesSettingsContract.CommandRow) findRow(syncScreen, "Connect Server");
         connectRow.getAction().run();
@@ -141,8 +175,12 @@ public final class GboardClipboardSettingsFeatureTest {
                 new GboardClipboardSettingsFeature()
                         .getWebClipboardFeature()
                         .buildScreen(host);
-        Assert.assertEquals(1, pairedScreen.getStatusBlocks().size());
+        Assert.assertEquals(0, pairedScreen.getStatusBlocks().size());
         Assert.assertEquals(5, pairedScreen.getRows().size());
+        GboardPatchesSettingsContract.ToggleRow pairedPrimary =
+                (GboardPatchesSettingsContract.ToggleRow) findRow(pairedScreen, "Clipboard Sync");
+        Assert.assertTrue(pairedPrimary.isChecked());
+        Assert.assertTrue(pairedPrimary.getSummary().contains("u32.top"));
         Assert.assertEquals(
                 "CommandRow",
                 findRow(pairedScreen, "Open Web Clipboard").getClass().getSimpleName());
@@ -214,12 +252,19 @@ public final class GboardClipboardSettingsFeatureTest {
 
     private static final class CapturingHost extends dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsTestHost {
         private final SharedPreferences preferences;
+        private final Map<String, ? extends SharedPreferences> byName;
         private final Context context;
         private GboardPatchesSettingsContract.Feature openedFeature;
         private String openedUrl;
 
         private CapturingHost(SharedPreferences preferences) {
+            this(preferences, Collections.emptyMap());
+        }
+
+        private CapturingHost(SharedPreferences preferences,
+                Map<String, ? extends SharedPreferences> byName) {
             this.preferences = preferences;
+            this.byName = byName;
             this.context = new ContextWrapper(null) {
                 @Override
                 public Context getApplicationContext() {
@@ -228,7 +273,8 @@ public final class GboardClipboardSettingsFeatureTest {
 
                 @Override
                 public SharedPreferences getSharedPreferences(String name, int mode) {
-                    return CapturingHost.this.preferences;
+                    SharedPreferences named = CapturingHost.this.byName.get(name);
+                    return named != null ? named : CapturingHost.this.preferences;
                 }
 
                 @Override
