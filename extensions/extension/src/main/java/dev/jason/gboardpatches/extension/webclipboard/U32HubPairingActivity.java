@@ -65,14 +65,57 @@ public final class U32HubPairingActivity extends Activity {
             return;
         }
 
+        String incomingToken = trimParam(data.getQueryParameter("token"));
+        if (incomingToken.isEmpty()) {
+            incomingToken = trimParam(data.getQueryParameter("tok"));
+        }
+        String incomingKey = trimParam(data.getQueryParameter("key"));
+        if (incomingKey.isEmpty()) {
+            incomingKey = trimParam(data.getQueryParameter("e2ee"));
+        }
+        String incomingKfp = "";
+        if (!incomingKey.isEmpty()) {
+            try {
+                incomingKfp = U32ClipCrypto.fromRoomKey(incomingKey).getKfp();
+            } catch (IllegalArgumentException invalid) {
+                Toast.makeText(
+                        this,
+                        invalid.getMessage() != null ? invalid.getMessage() : "Invalid pairing key.",
+                        Toast.LENGTH_LONG).show();
+                finish();
+                return;
+            }
+        }
+        String existingKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(prefs);
+        boolean sameHub = hub.isEmpty() || hub.equals(WebClipboardPreferences.getHubUrl(prefs));
+        boolean sameToken = !incomingToken.isEmpty()
+                && incomingToken.equals(WebClipboardPreferences.getHubToken(prefs));
+        boolean sameKey = !incomingKfp.isEmpty() && incomingKfp.equals(existingKfp);
+        if (sameHub && sameToken && sameKey) {
+            Toast.makeText(this, "Clipboard Sync connected", Toast.LENGTH_SHORT).show();
+            launchSyncSettings();
+            finish();
+            return;
+        }
+
         String targetHost = resolveDisplayHost(!web.isEmpty() ? web : hub);
+        boolean switchesKey = !existingKfp.isEmpty()
+                && !incomingKfp.isEmpty()
+                && !existingKfp.equals(incomingKfp);
+        String dialogTitle = switchesKey ? "Switch Sync Key?" : "Connect Clipboard Sync?";
+        String dialogMessage = switchesKey
+                ? "Replace Gboard's clipboard key with the key from "
+                        + targetHost + "? Only clips using the new key will sync."
+                : "Link Gboard clipboard sync with " + targetHost + "?";
+        String positiveLabel = switchesKey ? "Switch & Sync" : "Connect";
+
         int themeRes = isNightMode()
                 ? android.R.style.Theme_DeviceDefault_Dialog_Alert
                 : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
         new AlertDialog.Builder(this, themeRes)
-                .setTitle("Connect Clipboard Sync?")
-                .setMessage("Link this keyboard's clipboard with " + targetHost + "?")
-                .setPositiveButton("Connect", (dialog, which) -> applyNow(prefs, rawUri))
+                .setTitle(dialogTitle)
+                .setMessage(dialogMessage)
+                .setPositiveButton(positiveLabel, (dialog, which) -> applyNow(prefs, rawUri))
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> finish())
                 .setOnCancelListener(dialog -> finish())
                 .show();

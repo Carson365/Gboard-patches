@@ -209,11 +209,11 @@ public final class GboardClipboardSettingsFeatureTest {
                 "SelectorRow",
                 findRow(connScreen, "Device Sync Token").getClass().getSimpleName());
         Assert.assertEquals(
+                "CommandRow",
+                findRow(connScreen, "Paste Setup Link").getClass().getSimpleName());
+        Assert.assertEquals(
                 "SelectorRow",
                 findRow(connScreen, "Recovery Encryption Key").getClass().getSimpleName());
-        Assert.assertEquals(
-                "CommandRow",
-                findRow(connScreen, "Generate New Recovery Key").getClass().getSimpleName());
         Assert.assertEquals(
                 "ToggleRow",
                 findRow(connScreen, "Sync Sensitive Clips").getClass().getSimpleName());

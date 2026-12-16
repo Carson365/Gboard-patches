@@ -234,6 +234,7 @@ public final class GboardPatchesSettingsActivity extends Activity
             });
     private int requestedScrollYOnNextScreenApply = 0;
     private boolean initialFeatureFromIntentHandled;
+    private Dialog activeSettingsDialog;
     private PendingTextDocumentWrite pendingTextDocumentWrite;
     private GboardPatchesSettingsContract.StringValueConsumer pendingTextDocumentReader;
     private PendingBinaryDocumentWrite pendingBinaryDocumentWrite;
@@ -276,10 +277,30 @@ public final class GboardPatchesSettingsActivity extends Activity
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        dismissActiveSettingsDialog();
         setIntent(intent);
         setRestartButtonPending(false);
         initialFeatureFromIntentHandled = false;
         scheduleDeferredRender();
+    }
+
+    private void trackActiveSettingsDialog(Dialog dialog) {
+        dismissActiveSettingsDialog();
+        activeSettingsDialog = dialog;
+    }
+
+    private void dismissActiveSettingsDialog() {
+        Dialog dialog = activeSettingsDialog;
+        activeSettingsDialog = null;
+        if (dialog == null) {
+            return;
+        }
+        try {
+            if (dialog.isShowing()) {
+                dialog.dismiss();
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
@@ -949,6 +970,13 @@ public final class GboardPatchesSettingsActivity extends Activity
     @Override
     public void showSecretInputDialog(String title, String hint, String initialValue,
             GboardPatchesSettingsContract.TextValueConsumer consumer) {
+        showSecretInputDialog(title, hint, initialValue, null, null, consumer);
+    }
+
+    @Override
+    public void showSecretInputDialog(String title, String hint, String initialValue,
+            String neutralLabel, GboardPatchesSettingsContract.SecretGenerator neutralGenerator,
+            GboardPatchesSettingsContract.TextValueConsumer consumer) {
         EditText input = new EditText(this);
         final int maskedInputType = InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -956,8 +984,9 @@ public final class GboardPatchesSettingsActivity extends Activity
         final int visibleInputType = InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
-        input.setInputType(maskedInputType);
         input.setSingleLine(true);
+        input.setInputType(maskedInputType);
+        input.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
         input.setTypeface(Typeface.MONOSPACE);
         if (hint != null && !hint.isEmpty()) {
             input.setHint(hint);
@@ -971,11 +1000,24 @@ public final class GboardPatchesSettingsActivity extends Activity
         showKeyToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
             int selection = input.getSelectionStart();
             input.setInputType(isChecked ? visibleInputType : maskedInputType);
+            input.setTransformationMethod(isChecked
+                    ? null
+                    : android.text.method.PasswordTransformationMethod.getInstance());
             input.setTypeface(Typeface.MONOSPACE);
             if (selection >= 0 && selection <= input.getText().length()) {
                 input.setSelection(selection);
             }
         });
+
+        boolean hasNeutralGenerator =
+                neutralLabel != null && !neutralLabel.isEmpty() && neutralGenerator != null;
+        TextView noteView = null;
+        if (hasNeutralGenerator) {
+            noteView = new TextView(this);
+            noteView.setText("Only updates after you tap Save. Generating a new key disconnects existing rooms until other devices match.");
+            noteView.setTextColor(palette != null ? palette.textSecondary : 0xFF6B7280);
+            noteView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        }
 
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -988,15 +1030,25 @@ public final class GboardPatchesSettingsActivity extends Activity
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         toggleParams.topMargin = dp(8);
         container.addView(showKeyToggle, toggleParams);
+        if (noteView != null) {
+            LinearLayout.LayoutParams noteParams = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            noteParams.topMargin = dp(8);
+            container.addView(noteView, noteParams);
+        }
 
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(title)
                 .setView(container)
                 .setPositiveButton(text(R.string.gboard_patches_dialog_save), null)
                 .setNegativeButton(
                         text(R.string.gboard_patches_dialog_cancel),
-                        null)
-                .create();
+                        null);
+        if (hasNeutralGenerator) {
+            builder.setNeutralButton(neutralLabel, null);
+        }
+        AlertDialog dialog = builder.create();
         dialog.setOnShowListener(ignored -> {
             tintDialogButtons(dialog);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
@@ -1011,14 +1063,35 @@ public final class GboardPatchesSettingsActivity extends Activity
                     input.setError(text(R.string.gboard_patches_dialog_error_save_failed));
                 }
             });
+            if (hasNeutralGenerator) {
+                android.widget.Button neutralButton = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+                if (neutralButton != null) {
+                    neutralButton.setOnClickListener(view -> {
+                        String generated = neutralGenerator.generate();
+                        input.setError(null);
+                        input.setText(generated == null ? "" : generated);
+                        input.requestFocus();
+                        input.setSelection(input.getText().length());
+                    });
+                }
+            }
         });
-        dialog.setOnDismissListener(ignored -> onManagedDialogDismissed());
+        dialog.setOnDismissListener(ignored -> {
+            if (activeSettingsDialog == dialog) {
+                activeSettingsDialog = null;
+            }
+            onManagedDialogDismissed();
+        });
         try {
+            trackActiveSettingsDialog(dialog);
             dialog.show();
             onManagedDialogShown();
             input.requestFocus();
             input.setSelection(input.getText().length());
         } catch (Throwable throwable) {
+            if (activeSettingsDialog == dialog) {
+                activeSettingsDialog = null;
+            }
             Log.w(TAG, "Failed to show secret input dialog", throwable);
         }
     }
@@ -3081,6 +3154,7 @@ public final class GboardPatchesSettingsActivity extends Activity
 
     @Override
     public void openExternalUrl(String url) {
+        dismissActiveSettingsDialog();
         Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
         try {

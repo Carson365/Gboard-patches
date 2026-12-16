@@ -118,6 +118,12 @@ public final class GboardPatchesSettingsContract {
             showTextInputDialog(title, hint, initialValue, consumer);
         }
 
+        default void showSecretInputDialog(String title, String hint, String initialValue,
+                String neutralLabel, SecretGenerator neutralGenerator,
+                TextValueConsumer consumer) {
+            showSecretInputDialog(title, hint, initialValue, consumer);
+        }
+
         void showPreviewDialog(PreviewSpec previewSpec);
 
         void showManagedDialog(ManagedDialogAction action);
@@ -225,6 +231,13 @@ public final class GboardPatchesSettingsContract {
     public static void showSecretInputDialog(FeatureHost host, String title, String hint,
             String initialValue, TextValueConsumer consumer) {
         submit(host, adapter -> adapter.showSecretInputDialog(title, hint, initialValue, consumer));
+    }
+
+    public static void showSecretInputDialog(FeatureHost host, String title, String hint,
+            String initialValue, String neutralLabel, SecretGenerator neutralGenerator,
+            TextValueConsumer consumer) {
+        submit(host, adapter -> adapter.showSecretInputDialog(
+                title, hint, initialValue, neutralLabel, neutralGenerator, consumer));
     }
 
     public static void showPreviewDialog(FeatureHost host, PreviewSpec previewSpec) {
@@ -378,6 +391,10 @@ public final class GboardPatchesSettingsContract {
 
     public interface TextValueConsumer {
         void accept(String value);
+    }
+
+    public interface SecretGenerator {
+        String generate();
     }
 
     public interface BooleanValueConsumer {
