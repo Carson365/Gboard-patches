@@ -1,7 +1,7 @@
 {
-  "created_at": "2026-12-16T17:02:00",
-  "description": "### Sync Chip Fix, Unified Status Toggle & Robust Re-Pairing (v4.7.0-u32.27)\n\n* **Sync below General + Fixed Status Summary:** `Sync` now sits below `General` in `Clipboard`, and reads `WebClipboardPreferences` directly so it shows `Ready`/`Connected` instead of `Off`\n* **Unified Primary Card:** merged the redundant status banner and switch row on `Clipboard Sync` into one clean toggle row showing live connection status\n* **Robust Re-Pairing:** `U32HubPairingActivity` preserves the sync watermark when keeping the same key, avoids redundant Toasts/FGS starts, uses `singleTop`/`noHistory`, and passes `kfp` so browser pairing protects existing rooms\n",
-  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.27/patches-4.7.0-u32.27.mpp",
+  "created_at": "2026-12-16T20:17:00",
+  "description": "### Recovery Key UX Fix, Smarter Pairing Prompts & Credential Sync Guard (v4.7.0-u32.28)\n\n* **In-Dialog Key Generation & Fixed Masking:** removed the separate `Generate New Recovery Key` row and moved `Generate new` into `Recovery Encryption Key` (does not save until `Save` is tapped), fixed `setSingleLine` ordering so keys always start masked, preserved inline validation errors, and reset the sync watermark on manual key change\n* **Smarter Browser Handoff:** `U32HubPairingActivity` skips redundant prompts when incoming link credentials already match, clarifies `Switch Sync Key?` vs `Connect Clipboard Sync?`, and dismisses stale settings dialogs across browser round-trips\n* **Credential Sync Guard:** blocks raw `u32k1_` recovery keys, `clip_` tokens, and `u32clip://pair` URIs from being uploaded to clipboard history\n",
+  "download_url": "https://github.com/Carson365/Gboard-patches/releases/download/v4.7.0-u32.28/patches-4.7.0-u32.28.mpp",
   "signature_download_url": "",
-  "version": "4.7.0-u32.27"
+  "version": "4.7.0-u32.28"
 }
