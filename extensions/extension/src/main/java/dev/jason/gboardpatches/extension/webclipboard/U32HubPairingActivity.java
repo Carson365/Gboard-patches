@@ -60,15 +60,11 @@ public final class U32HubPairingActivity extends Activity {
         SharedPreferences prefs = WebClipboardPreferences.preferences(this);
         String state = trimParam(data.getQueryParameter("state"));
         String rawUri = data.toString();
-        if (WebClipboardPreferences.validateAndConsumePairingState(prefs, state)) {
-            applyNow(prefs, rawUri);
-            return;
-        }
-
         String incomingToken = trimParam(data.getQueryParameter("token"));
         if (incomingToken.isEmpty()) {
             incomingToken = trimParam(data.getQueryParameter("tok"));
         }
+        String incomingPairCode = trimParam(data.getQueryParameter("pair_code"));
         String incomingKey = trimParam(data.getQueryParameter("key"));
         if (incomingKey.isEmpty()) {
             incomingKey = trimParam(data.getQueryParameter("e2ee"));
@@ -98,6 +94,15 @@ public final class U32HubPairingActivity extends Activity {
             return;
         }
 
+        if (WebClipboardPreferences.validateAndConsumePairingState(prefs, state)) {
+            if (!incomingPairCode.isEmpty() && incomingToken.isEmpty()) {
+                claimAndApply(prefs, data, hub, incomingPairCode, null);
+            } else {
+                applyNow(prefs, rawUri);
+            }
+            return;
+        }
+
         String targetHost = resolveDisplayHost(!web.isEmpty() ? web : hub);
         boolean switchesKey = !existingKfp.isEmpty()
                 && !incomingKfp.isEmpty()
@@ -112,13 +117,76 @@ public final class U32HubPairingActivity extends Activity {
         int themeRes = isNightMode()
                 ? android.R.style.Theme_DeviceDefault_Dialog_Alert
                 : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
-        new AlertDialog.Builder(this, themeRes)
+        AlertDialog dialog = new AlertDialog.Builder(this, themeRes)
                 .setTitle(dialogTitle)
                 .setMessage(dialogMessage)
-                .setPositiveButton(positiveLabel, (dialog, which) -> applyNow(prefs, rawUri))
-                .setNegativeButton(android.R.string.cancel, (dialog, which) -> finish())
-                .setOnCancelListener(dialog -> finish())
-                .show();
+                .setPositiveButton(positiveLabel, null)
+                .setNegativeButton(android.R.string.cancel, (d, which) -> finish())
+                .setOnCancelListener(d -> finish())
+                .create();
+        final String finalToken = incomingToken;
+        dialog.setOnShowListener(ignored -> {
+            android.widget.Button pos = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (pos == null) {
+                return;
+            }
+            pos.setOnClickListener(view -> {
+                if (!incomingPairCode.isEmpty() && finalToken.isEmpty()) {
+                    pos.setEnabled(false);
+                    pos.setText("Connecting...");
+                    android.widget.Button neg = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
+                    if (neg != null) {
+                        neg.setEnabled(false);
+                    }
+                    dialog.setCancelable(false);
+                    claimAndApply(prefs, data, hub, incomingPairCode, dialog);
+                } else {
+                    dialog.dismiss();
+                    applyNow(prefs, rawUri);
+                }
+            });
+        });
+        dialog.show();
+    }
+
+    private void claimAndApply(SharedPreferences prefs, Uri data, String incomingHub,
+            String pairCode, AlertDialog activeDialog) {
+        String claimHub = !incomingHub.isEmpty()
+                ? incomingHub
+                : WebClipboardPreferences.getHubUrl(prefs);
+        String deviceName = WebClipboardPreferences.getHubDevice(prefs);
+        java.util.concurrent.ExecutorService executor =
+                java.util.concurrent.Executors.newSingleThreadExecutor();
+        executor.execute(() -> {
+            try {
+                String claimedToken = U32HubSyncClient.claimPairingCode(
+                        claimHub, pairCode, deviceName);
+                String resolvedUri = data.buildUpon()
+                        .appendQueryParameter("token", claimedToken)
+                        .build()
+                        .toString();
+                runOnUiThread(() -> {
+                    if (activeDialog != null && activeDialog.isShowing()) {
+                        activeDialog.dismiss();
+                    }
+                    applyNow(prefs, resolvedUri);
+                });
+            } catch (Throwable error) {
+                android.util.Log.w("U32HubPairing", "Failed to claim pairing code", error);
+                runOnUiThread(() -> {
+                    if (activeDialog != null && activeDialog.isShowing()) {
+                        activeDialog.dismiss();
+                    }
+                    Toast.makeText(
+                            this,
+                            "Pairing link expired or unreachable — try again.",
+                            Toast.LENGTH_LONG).show();
+                    finish();
+                });
+            } finally {
+                executor.shutdown();
+            }
+        });
     }
 
     private void applyNow(SharedPreferences prefs, String rawUri) {

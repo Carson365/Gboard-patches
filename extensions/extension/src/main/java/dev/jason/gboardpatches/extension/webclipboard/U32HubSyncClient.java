@@ -1509,6 +1509,36 @@ public final class U32HubSyncClient {
         });
     }
 
+    public static String claimPairingCode(String hubUrl, String pairCode, String deviceName) throws Exception {
+        if (hubUrl == null || hubUrl.trim().isEmpty()) {
+            throw new IllegalArgumentException("Sync hub address is missing.");
+        }
+        if (pairCode == null || pairCode.trim().isEmpty()) {
+            throw new IllegalArgumentException("Pairing code is missing.");
+        }
+        String cleanHub = hubUrl.trim().replaceAll("/+$", "");
+        JSONObject req = new JSONObject();
+        req.put("pair_code", pairCode.trim());
+        req.put("device_name", deviceName == null ? "" : deviceName.trim());
+        String resp = httpRequest(
+                cleanHub + "/clip/api/pair/claim",
+                "POST",
+                null,
+                "application/json; charset=utf-8",
+                req.toString().getBytes(StandardCharsets.UTF_8),
+                null,
+                null);
+        if (resp == null || resp.isEmpty()) {
+            throw new IllegalStateException("Pairing link expired or server unreachable.");
+        }
+        JSONObject json = new JSONObject(resp);
+        String token = json.optString("token", "").trim();
+        if (token.isEmpty()) {
+            throw new IllegalStateException("Server did not return a device token.");
+        }
+        return token;
+    }
+
     static String httpRequest(String urlStr, String method, String token,
             String contentType, byte[] body, String sourceHeader, String fileNameHeader) throws Exception {
         if (!WebClipboardPreferences.isSecureOrTailscaleUrl(urlStr)) {
@@ -1520,7 +1550,9 @@ public final class U32HubSyncClient {
         conn.setRequestMethod(method);
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
         conn.setReadTimeout(READ_TIMEOUT_MS);
-        conn.setRequestProperty("Authorization", "Bearer " + token);
+        if (token != null && !token.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+        }
         conn.setRequestProperty("User-Agent", "Gboard-u32-sync/1.0");
         if (sourceHeader != null) {
             conn.setRequestProperty("X-Clip-Source", normalizeSource(sourceHeader));

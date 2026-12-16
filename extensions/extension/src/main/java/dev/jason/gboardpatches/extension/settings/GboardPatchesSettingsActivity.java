@@ -995,7 +995,7 @@ public final class GboardPatchesSettingsActivity extends Activity
         input.setSelectAllOnFocus(true);
 
         android.widget.CheckBox showKeyToggle = new android.widget.CheckBox(this);
-        showKeyToggle.setText("Show key");
+        showKeyToggle.setText("Show");
         showKeyToggle.setChecked(false);
         showKeyToggle.setOnCheckedChangeListener((buttonView, isChecked) -> {
             int selection = input.getSelectionStart();

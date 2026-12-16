@@ -283,6 +283,25 @@ public final class U32ClipE2eeTest {
     }
 
     @Test
+    public void claimPairingCodeExchangesOneTimeCodeWithoutAuthHeader() throws Exception {
+        List<String> bodies = new CopyOnWriteArrayList<>();
+        server = new BinaryTestHttpServer();
+        server.route("/clip/api/pair/claim", (req, out) -> {
+            bodies.add(req.bodyText());
+            sendJson(out, 200, "{\"ok\":true,\"token\":\"clip_claimed_tok_123\",\"device_name\":\"Pixel\"}");
+        });
+        server.start();
+
+        String token = U32HubSyncClient.claimPairingCode(
+                "http://127.0.0.1:" + server.port(), "u32p_test_code", "Pixel");
+        assertEquals("clip_claimed_tok_123", token);
+        assertEquals(1, bodies.size());
+        JSONObject sent = new JSONObject(bodies.get(0));
+        assertEquals("u32p_test_code", sent.getString("pair_code"));
+        assertEquals("Pixel", sent.getString("device_name"));
+    }
+
+    @Test
     public void outboundTextEditDeleteAndImageUseWireV2WithZeroPlaintext() throws Exception {
         List<String> pushBodies = new CopyOnWriteArrayList<>();
         List<String> editBodies = new CopyOnWriteArrayList<>();
