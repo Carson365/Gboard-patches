@@ -622,7 +622,7 @@ public final class U32HubSyncClient {
             if (getCrypto(prefs) == null) {
                 logWarn("u32 pullSince aborted: E2EE key missing or unreadable", null);
                 if (force) {
-                    toast(app, "u32.top Hub Sync requires an E2EE Room Key.");
+                    toast(app, "Clipboard Sync requires an encryption key.");
                 }
                 return false;
             }
@@ -635,7 +635,7 @@ public final class U32HubSyncClient {
                     "GET", token, null, null, null, null);
             if (resp == null) {
                 if (force) {
-                    toast(app, "u32.top Hub unreachable.");
+                    toast(app, "Clipboard sync server unreachable.");
                 }
                 return false;
             }
@@ -653,13 +653,13 @@ public final class U32HubSyncClient {
                 updateLastTs(prefs, serverTs);
             }
             if (force) {
-                toast(app, applied ? "Synced latest clip from u32.top" : "u32.top clipboard up to date");
+                toast(app, applied ? "Clipboard synced" : "Clipboard up to date");
             }
             return applied;
         } catch (Throwable t) {
             logWarn("u32 pullSince failed", t);
             if (force) {
-                toast(app, "u32.top sync failed");
+                toast(app, "Clipboard sync failed");
             }
             return false;
         }

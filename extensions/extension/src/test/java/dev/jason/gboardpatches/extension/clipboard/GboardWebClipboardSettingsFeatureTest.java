@@ -47,7 +47,7 @@ public final class GboardWebClipboardSettingsFeatureTest {
     }
 
     @Test
-    public void pairingStateNonceConsumesOnceAndEnableRowHasNoRepeatedSummary() {
+    public void pairingStateNonceConsumesOnceAndPrimaryRowCarriesOffStatus() {
         InMemorySharedPreferences preferences = new InMemorySharedPreferences();
         WebClipboardPreferences.ensureDefaults(preferences);
         CapturingHost host = new CapturingHost(preferences);
@@ -59,7 +59,7 @@ public final class GboardWebClipboardSettingsFeatureTest {
         GboardPatchesSettingsContract.Screen screen =
                 new GboardWebClipboardSettingsFeature().buildScreen(host);
         Assert.assertTrue(screen.getHeaderSummary().contains("Sync clipboard"));
-        Assert.assertEquals("",
+        Assert.assertEquals("Off",
                 ((GboardPatchesSettingsContract.ToggleRow) screen.getRows().get(0)).getSummary());
     }
 
@@ -145,8 +145,10 @@ public final class GboardWebClipboardSettingsFeatureTest {
         WebClipboardPreferences.setHubEnabled(preferences, true);
         GboardPatchesSettingsContract.Screen pairedScreen =
                 new GboardWebClipboardSettingsFeature().buildScreen(host);
-        Assert.assertEquals(1, pairedScreen.getStatusBlocks().size());
-        Assert.assertFalse(pairedScreen.getStatusBlocks().get(0).getSummary().contains("kfp"));
+        Assert.assertEquals(0, pairedScreen.getStatusBlocks().size());
+        String primarySummary = ((GboardPatchesSettingsContract.ToggleRow) pairedScreen.getRows().get(0)).getSummary();
+        Assert.assertFalse(primarySummary.contains("kfp"));
+        Assert.assertTrue(primarySummary.contains("Active"));
         Assert.assertEquals(5, pairedScreen.getRows().size());
     }
 

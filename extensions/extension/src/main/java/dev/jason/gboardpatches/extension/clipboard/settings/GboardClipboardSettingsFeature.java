@@ -15,6 +15,7 @@ import dev.jason.gboardpatches.extension.settings.GboardPatchesFeatureAvailabili
 import dev.jason.gboardpatches.extension.settings.GboardPatchesIcons;
 import dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract;
 import dev.jason.gboardpatches.extension.settings.GboardSettingsText;
+import dev.jason.gboardpatches.extension.webclipboard.WebClipboardPreferences;
 
 public final class GboardClipboardSettingsFeature
         implements GboardPatchesSettingsContract.Feature {
@@ -112,16 +113,6 @@ public final class GboardClipboardSettingsFeature
                     || webClipboardFeature.isAvailable(context);
             List<GboardPatchesSettingsContract.Section> sections = new ArrayList<>();
 
-            if (hasWebClipboard) {
-                List<GboardPatchesSettingsContract.Row> syncRows = new ArrayList<>();
-                syncRows.add(new GboardPatchesSettingsContract.NavigationRow(
-                        webClipboardFeature.getEntryTitle(),
-                        webClipboardFeature.getHostedEntrySummary(context, preferences),
-                        true,
-                        () -> GboardPatchesSettingsContract.openFeature(host, webClipboardFeature)));
-                sections.add(new GboardPatchesSettingsContract.Section("Sync", syncRows));
-            }
-
             if (hasClipboardEnhancements) {
                 boolean clipboardEnabled = GboardClipboardSettings.readClipboardEnabled(preferences);
                 List<GboardPatchesSettingsContract.Row> generalRows = new ArrayList<>();
@@ -164,6 +155,17 @@ public final class GboardClipboardSettingsFeature
                 contentLimitSettingsRow.appendRow(retentionRows, host);
                 sections.add(new GboardPatchesSettingsContract.Section(
                         sectionRetention, retentionRows));
+            }
+
+            if (hasWebClipboard) {
+                SharedPreferences webPrefs = WebClipboardPreferences.preferences(context);
+                List<GboardPatchesSettingsContract.Row> syncRows = new ArrayList<>();
+                syncRows.add(new GboardPatchesSettingsContract.NavigationRow(
+                        webClipboardFeature.getEntryTitle(),
+                        webClipboardFeature.getHostedEntrySummary(context, webPrefs),
+                        true,
+                        () -> GboardPatchesSettingsContract.openFeature(host, webClipboardFeature)));
+                sections.add(new GboardPatchesSettingsContract.Section("Sync", syncRows));
             }
 
             if (sections.isEmpty()) {

@@ -80,14 +80,22 @@ public final class U32HubPairingActivity extends Activity {
 
     private void applyNow(SharedPreferences prefs, String rawUri) {
         try {
+            String oldKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(prefs);
             WebClipboardPreferences.applyPairingBundle(prefs, rawUri);
+            String newKfp = WebClipboardPreferences.getHubE2eeKeyFingerprint(prefs);
+            if (!newKfp.isEmpty() && !newKfp.equals(oldKfp)) {
+                WebClipboardPreferences.setHubLastTsMs(prefs, 0L);
+            }
             Context appContext = getApplicationContext();
             U32HubSyncClient.invalidateCryptoCache();
             U32HubSyncClient.stopSse();
             GboardClipboardSnapshotReconciler.ensureInstalled(appContext);
-            U32HubSyncClient.pullSinceIfNeededAsync(appContext, true);
+            U32HubSyncClient.pullSinceIfNeededAsync(appContext, false);
+            if (GboardWebClipboardCaptureBootstrap.isWindowVisible()) {
+                U32HubSyncClient.startSseIfEnabled(appContext);
+            }
             if (WebClipboardPreferences.isEnabled(prefs)) {
-                WebClipboardTileController.applyEnabled(appContext, true);
+                WebClipboardTileController.requestTileRefresh(appContext);
             }
             Toast.makeText(this, "Clipboard Sync connected", Toast.LENGTH_SHORT).show();
             launchSyncSettings();
@@ -96,6 +104,9 @@ public final class U32HubPairingActivity extends Activity {
                     this,
                     invalid.getMessage() != null ? invalid.getMessage() : "Invalid pairing link.",
                     Toast.LENGTH_LONG).show();
+        } catch (Throwable error) {
+            android.util.Log.w("U32HubPairing", "Failed to apply pairing link", error);
+            Toast.makeText(this, "Could not complete pairing.", Toast.LENGTH_LONG).show();
         } finally {
             finish();
         }

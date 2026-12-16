@@ -120,7 +120,9 @@ internal fun applyGboardWebClipboardManifest(document: Document) {
         U32_HUB_PAIRING_ACTIVITY_CLASS,
     ).apply {
         setManifestAndroidAttribute("exported", "true")
-        setManifestAndroidAttribute("launchMode", "singleTask")
+        setManifestAndroidAttribute("launchMode", "singleTop")
+        setManifestAndroidAttribute("excludeFromRecents", "true")
+        setManifestAndroidAttribute("noHistory", "true")
         setManifestAndroidAttribute("theme", "@android:style/Theme.Translucent.NoTitleBar")
     }
     ensureManifestViewUriIntentFilter(document, hubPairingActivity, "u32clip", "pair")
