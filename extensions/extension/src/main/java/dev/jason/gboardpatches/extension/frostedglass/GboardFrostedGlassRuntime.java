@@ -87,6 +87,9 @@ public final class GboardFrostedGlassRuntime {
             new WeakHashMap<>();
     // InputView → IME Window once apply/filter has resolved it (Robolectric / early inflate).
     private static final Map<View, Window> PADDING_VIEWS = new WeakHashMap<>();
+    // Bypasses filterInputViewBottomPadding when restoreInputPaddings writes snap.stockBottom.
+    private static final ThreadLocal<Boolean> RESTORING_INPUT_PADDING =
+            ThreadLocal.withInitial(() -> Boolean.FALSE);
     private static final AtomicBoolean HIDDEN_API_READY = new AtomicBoolean();
     private static volatile WeakReference<InputMethodService> activeService =
             new WeakReference<>(null);
@@ -514,6 +517,18 @@ public final class GboardFrostedGlassRuntime {
         try {
             State state = stateFor(window);
             window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+            View decor = window.getDecorView();
+            if (decor == null) {
+                disable(window);
+                return;
+            }
+            if (isFloatingKeyboardActive(decor)) {
+                state.floatingActive = true;
+                unlockImeHeight(window, state);
+                constrainKeyboardSurface(decor, state);
+                prepareBeforeDraw(window, context);
+                return;
+            }
             // Prefer the locked scaled IME height when bottom padding is reduced. Forcing
             // WRAP_CONTENT here lets a stock-padding rewrite grow the frame and jump apps
             // before pre-draw can correct padding.
@@ -527,11 +542,6 @@ public final class GboardFrostedGlassRuntime {
                         WindowManager.LayoutParams.WRAP_CONTENT);
             }
             window.setGravity(Gravity.BOTTOM);
-            View decor = window.getDecorView();
-            if (decor == null) {
-                disable(window);
-                return;
-            }
             constrainKeyboardSurface(decor, state);
             prepareBeforeDraw(window, context);
         } catch (Throwable ignored) {
@@ -551,7 +561,12 @@ public final class GboardFrostedGlassRuntime {
         // Gboard's onConfigureWindow setLayout(WRAP_CONTENT) runs just before our hook and
         // would unlock the IME frame. Re-assert the last stable scaled height immediately so
         // a mid-configure stock-padding rewrite cannot publish a taller inset to apps.
-        reassertLockedImeHeight(window, state);
+        if (isFloatingKeyboardActive(decor)) {
+            state.floatingActive = true;
+            unlockImeHeight(window, state);
+        } else {
+            reassertLockedImeHeight(window, state);
+        }
         installDecorLayoutObserver(window, context, decor, state);
         verifyAndApply(window, context, state);
     }
@@ -603,7 +618,16 @@ public final class GboardFrostedGlassRuntime {
             // alive until the semantic root arrives instead of disposing this session.
             View root = resolveKeyboardRoot(decor, state);
             if (root == null || !root.isAttachedToWindow()) return;
-            applyInputBottomPadding(window, root, state);
+            if (!isDockedKeyboardRoot(root)) {
+                state.floatingActive = true;
+                restoreInputPaddings(window, state);
+            } else {
+                if (state.floatingActive) {
+                    state.floatingActive = false;
+                    unlockImeHeight(window, state);
+                }
+                applyInputBottomPadding(window, root, state);
+            }
             if (!state.frostedEnabled) {
                 stopGpuKeepAlive(state);
                 clearBlurEffects(window, state);
@@ -1132,6 +1156,16 @@ public final class GboardFrostedGlassRuntime {
     private static View findKeyboardRoot(View decor) {
         View root = findUsableViewWithTag(decor, KEYBOARD_ROOT_TAG);
         return root != null ? root : findUsableViewWithTag(decor, FLOATING_KEYBOARD_ROOT_TAG);
+    }
+
+    private static boolean isDockedKeyboardRoot(View root) {
+        return root != null && KEYBOARD_ROOT_TAG.equals(root.getTag());
+    }
+
+    private static boolean isFloatingKeyboardActive(View decor) {
+        if (decor == null) return false;
+        return findUsableViewWithTag(decor, KEYBOARD_ROOT_TAG) == null
+                && findUsableViewWithTag(decor, FLOATING_KEYBOARD_ROOT_TAG) != null;
     }
 
     /**
@@ -1999,6 +2033,7 @@ public final class GboardFrostedGlassRuntime {
         // Prevents a stale pre-relayout tall measure from looking like content growth
         // (padding shrinks first; height catches up on the next layout pass).
         boolean imeLayoutSettled;
+        boolean floatingActive;
         View gpuKeepAliveView;
         boolean gpuSurfaceReady;
         Runnable gpuKeepAliveTick;
@@ -2119,6 +2154,9 @@ public final class GboardFrostedGlassRuntime {
         if (!(viewObj instanceof View view) || bottom < 0) {
             return bottom;
         }
+        if (Boolean.TRUE.equals(RESTORING_INPUT_PADDING.get())) {
+            return bottom;
+        }
         int percent = navPaddingPercentFor(view);
         if (percent >= 100) {
             return bottom;
@@ -2147,8 +2185,13 @@ public final class GboardFrostedGlassRuntime {
             synchronized (STATES) {
                 state = STATES.get(window);
             }
-            if (state != null && state.settingsLoaded) {
-                return state.navPaddingPercent;
+            if (state != null) {
+                if (state.floatingActive) {
+                    return 100;
+                }
+                if (state.settingsLoaded) {
+                    return state.navPaddingPercent;
+                }
             }
         }
         try {
@@ -2266,7 +2309,8 @@ public final class GboardFrostedGlassRuntime {
 
     /** Visible for tests. */
     static void clampInsetsForState(Window window, State state, InputMethodService.Insets out) {
-        if (window == null || state == null || out == null || state.navPaddingPercent >= 100) {
+        if (window == null || state == null || out == null
+                || state.floatingActive || state.navPaddingPercent >= 100) {
             return;
         }
         int coverage = state.lockedAppImeCoverage >= MIN_LOCKABLE_IME_HEIGHT_PX
@@ -2366,7 +2410,8 @@ public final class GboardFrostedGlassRuntime {
             state.structureDirty = true;
             // Only lock the window after a real measure. Pinning InputView / locking from
             // height==0 crushed the IME to padding-sized pixels (keyboard "gone" on u32.16).
-            syncImeHeightWithPaddingDelta(window, state, paddingDelta, contentNow);
+            syncImeHeightWithPaddingDelta(
+                    window, state, paddingDelta, contentNow, inputView, targetBottom);
             state.paddingRelayoutPending = true;
             return true;
         }
@@ -2381,8 +2426,8 @@ public final class GboardFrostedGlassRuntime {
      * callers must pass {@code contentNow = -1} so a stale measure cannot ratchet the lock.
      */
     private static void syncImeHeightWithPaddingDelta(Window window, State state,
-            int paddingDelta, int contentNow) {
-        if (window == null) return;
+            int paddingDelta, int contentNow, View inputView, int targetBottom) {
+        if (window == null || state.floatingActive) return;
         if (state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
                 || state.lockedAppImeCoverage >= MIN_LOCKABLE_IME_HEIGHT_PX) {
             // Already locked: only reassert. Content resizes are handled in reconcile after
@@ -2394,7 +2439,13 @@ public final class GboardFrostedGlassRuntime {
         View decor = window.getDecorView();
         int currentHeight = decor != null ? decor.getHeight() : 0;
         if (currentHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
-        int targetHeight = currentHeight - paddingDelta;
+        int targetHeight;
+        if (contentNow >= 0 && inputView != null && inputView.getHeight() > 0) {
+            int chromeHeight = Math.max(0, currentHeight - inputView.getHeight());
+            targetHeight = chromeHeight + contentNow + inputView.getPaddingTop() + targetBottom;
+        } else {
+            targetHeight = currentHeight - paddingDelta;
+        }
         if (targetHeight < MIN_LOCKABLE_IME_HEIGHT_PX) return;
         if (contentNow >= 0) state.lockedContentHeight = contentNow;
         lockImeHeight(window, state, targetHeight);
@@ -2405,7 +2456,8 @@ public final class GboardFrostedGlassRuntime {
      * (typically WRAP_CONTENT after {@code onConfigureWindow}). Visible for tests.
      */
     static void reassertLockedImeHeightIfAttrsDrifted(Window window, State state) {
-        if (window == null || state == null || state.navPaddingPercent >= 100) {
+        if (window == null || state == null
+                || state.floatingActive || state.navPaddingPercent >= 100) {
             return;
         }
         int height = state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
@@ -2422,7 +2474,8 @@ public final class GboardFrostedGlassRuntime {
     }
 
     private static void reassertLockedImeHeight(Window window, State state) {
-        if (window == null || state == null || state.navPaddingPercent >= 100) {
+        if (window == null || state == null
+                || state.floatingActive || state.navPaddingPercent >= 100) {
             return;
         }
         int height = state.lockedImeHeight >= MIN_LOCKABLE_IME_HEIGHT_PX
@@ -2508,7 +2561,8 @@ public final class GboardFrostedGlassRuntime {
      * update the pin in place — never unlock to WRAP_CONTENT, and never pin InputView.
      */
     private static void reconcileLockedImeHeight(Window window, State state) {
-        if (window == null || state == null || state.navPaddingPercent >= 100) {
+        if (window == null || state == null
+                || state.floatingActive || state.navPaddingPercent >= 100) {
             unlockImeHeight(window, state);
             return;
         }
@@ -2516,7 +2570,12 @@ public final class GboardFrostedGlassRuntime {
         View decor = window.getDecorView();
         if (decor == null) return;
         View root = resolveKeyboardRoot(decor, state);
-        View inputView = root != null ? findAncestorInputView(root) : null;
+        if (!isDockedKeyboardRoot(root)) {
+            state.floatingActive = true;
+            unlockImeHeight(window, state);
+            return;
+        }
+        View inputView = findAncestorInputView(root);
         if (inputView == null) {
             reassertLockedImeHeight(window, state);
             return;
@@ -2581,17 +2640,24 @@ public final class GboardFrostedGlassRuntime {
             return;
         }
         boolean restored = false;
-        for (Map.Entry<View, InputPaddingSnapshot> entry : state.originalInputPaddings.entrySet()) {
-            View view = entry.getKey();
-            InputPaddingSnapshot snap = entry.getValue();
-            if (view.getPaddingBottom() != snap.stockBottom) {
-                view.setPadding(
-                        view.getPaddingLeft(),
-                        view.getPaddingTop(),
-                        view.getPaddingRight(),
-                        snap.stockBottom);
-                restored = true;
+        RESTORING_INPUT_PADDING.set(Boolean.TRUE);
+        try {
+            for (Map.Entry<View, InputPaddingSnapshot> entry
+                    : state.originalInputPaddings.entrySet()) {
+                View view = entry.getKey();
+                InputPaddingSnapshot snap = entry.getValue();
+                PADDING_WRITE_SNAPSHOTS.remove(view);
+                if (view.getPaddingBottom() != snap.stockBottom) {
+                    view.setPadding(
+                            view.getPaddingLeft(),
+                            view.getPaddingTop(),
+                            view.getPaddingRight(),
+                            snap.stockBottom);
+                    restored = true;
+                }
             }
+        } finally {
+            RESTORING_INPUT_PADDING.set(Boolean.FALSE);
         }
         state.originalInputPaddings.clear();
         if (restored) {

@@ -431,6 +431,60 @@ public final class GboardFrostedGlassBottomPaddingTest {
         }
     }
 
+    @Test public void disableRestoresTrueStockBottomWithoutFilterRescaling() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.setDecorHeight(1000);
+            f.input.layout(0, 0, 1000, 1000);
+            f.setNavPaddingPercent(40);
+            f.applyPadding();
+            assertEquals(40, f.input.getPaddingBottom());
+
+            invoke("disable", new Class<?>[]{Window.class}, f.window);
+            assertEquals("disable() must restore stock bottom padding without re-scaling",
+                    100, f.input.getPaddingBottom());
+        }
+    }
+
+    @Test public void floatingToDockedRoundTripsDoNotRatchetHeightDownward() throws Exception {
+        try (Fixture f = new Fixture()) {
+            for (int cycle = 0; cycle < 4; cycle++) {
+                f.root.setTag(".keyboard-base-area.keyboard-outline");
+                f.setDecorHeight(1000);
+                f.input.layout(0, 0, 1000, 1000);
+                f.input.setPadding(0, 0, 0, 100);
+                f.setNavPaddingPercent(40);
+
+                // Emulate docked apply: clears floatingActive, unlocks stale state, scales docked padding.
+                Field floating = f.stateClass.getDeclaredField("floatingActive");
+                floating.setAccessible(true);
+                if (floating.getBoolean(f.state)) {
+                    floating.setBoolean(f.state, false);
+                    invoke("unlockImeHeight", new Class<?>[]{Window.class, f.stateClass},
+                            f.window, f.state);
+                }
+                f.applyPadding();
+                assertEquals("Docked scaled bottom must stay 40 on cycle " + cycle,
+                        40, f.input.getPaddingBottom());
+                assertEquals("Docked locked height must stay 940 without ratcheting on cycle " + cycle,
+                        940, f.lockedImeHeight());
+
+                // Emulate switch to floating keyboard (smaller floating layout + .keyboard-base-area tag).
+                f.root.setTag(".keyboard-base-area");
+                f.setDecorHeight(700);
+                f.input.layout(0, 0, 1000, 700);
+                invoke("reconcileLockedImeHeight", new Class<?>[]{Window.class, f.stateClass},
+                        f.window, f.state);
+                assertTrue("Floating root must set floatingActive", floating.getBoolean(f.state));
+                assertEquals("Floating transition must unlock IME frame height",
+                        -1, f.lockedImeHeight());
+                invoke("restoreInputPaddings", new Class<?>[]{Window.class, f.stateClass},
+                        f.window, f.state);
+                assertEquals("Floating restore must restore stock padding",
+                        100, f.input.getPaddingBottom());
+            }
+        }
+    }
+
     private static final class Fixture implements AutoCloseable {
         final ActivityController<Activity> controller =
                 Robolectric.buildActivity(Activity.class).setup().visible();
