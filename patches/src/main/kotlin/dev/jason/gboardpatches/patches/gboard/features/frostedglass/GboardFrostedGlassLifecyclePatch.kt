@@ -220,10 +220,30 @@ internal fun MutableClass.installDragPopupAlignment() {
             method.parameterTypes == listOf("Z", "I", "I", "I", "I") &&
             method.returnType == "V"
     } ?: error("Could not find onLayout in $type")
-    onLayoutMethod.applyVoidExitLifecycleDelegate(
+    val afterLayoutAbi = RuntimeAbiCatalog.abi(
         RuntimeCallId.FROSTED_GLASS_RUNTIME_DRAG_POPUP_AFTER_LAYOUT,
-        "p0",
     )
+    val instructions = onLayoutMethod.implementation?.instructions
+        ?: error("No instructions in ${onLayoutMethod.definingClass}->${onLayoutMethod.name}")
+    if (instructions.none { it.isMethodReference(afterLayoutAbi.reference) }) {
+        val superName = superclass ?: "Landroid/widget/FrameLayout;"
+        val superCalls = onLayoutMethod.methodCallIndices(
+            superName,
+            "onLayout",
+            "V",
+            listOf("Z", "I", "I", "I", "I"),
+        )
+        check(superCalls.size == 1) {
+            "Expected single super.onLayout in ${onLayoutMethod.definingClass}->${onLayoutMethod.name}"
+        }
+        onLayoutMethod.addInstructions(
+            superCalls.single() + 1,
+            RuntimeCallEmitter.invoke(
+                RuntimeCallId.FROSTED_GLASS_RUNTIME_DRAG_POPUP_AFTER_LAYOUT,
+                "p0",
+            ),
+        )
+    }
 }
 
 /** Replaces the applied model at entry and lets the runtime re-style the Window at exit. */

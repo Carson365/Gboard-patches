@@ -1,6 +1,7 @@
 package dev.jason.gboardpatches.patches.gboard.features.alwaysautocorrect
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
@@ -8,7 +9,6 @@ import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
 import dev.jason.gboardpatches.patches.gboard.shared.GboardMethodTarget
 import dev.jason.gboardpatches.patches.gboard.shared.applyEntryLifecycleDelegate
-import dev.jason.gboardpatches.patches.gboard.shared.applyVoidExitLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.findMutableMethodOrThrow
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesExtensionCarrierPatch
 import dev.jason.gboardpatches.patches.gboard.shared.generated.GboardVersionBindings
@@ -30,7 +30,7 @@ internal val gboardAlwaysAutocorrectBytecodePatch = bytecodePatch(
 
     execute {
         findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectImeCreate)
-            .applyVoidExitLifecycleDelegate(
+            .applyEntryLifecycleDelegate(
                 RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_ON_CREATE,
                 "p0 .. p0",
             )
@@ -86,6 +86,10 @@ internal val gboardAlwaysAutocorrectBytecodePatch = bytecodePatch(
                 ),
                 delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE,
             )
+            applyOptOutReturnOverrideBetween(
+                firstGateTarget = GboardVersionBindings.alwaysAutocorrectIsTypeNull,
+                returnDelegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_AUTO_CORRECT,
+            )
         }
         findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectLatinDecoderParams).apply {
             applyEntryLifecycleDelegate(
@@ -128,8 +132,11 @@ internal fun MutableMethod.applyBooleanReturnOverrideDelegate(
     if (existing > 0) {
         check(existing == returns.size && returns.all { returnIndex ->
             val resultRegister = (instructions[returnIndex] as OneRegisterInstruction).registerA
-            instructions.getOrNull(returnIndex - 2)
-                ?.isInvoke("INVOKE_STATIC", abi.reference, resultRegister) == true &&
+            val invokeInsn = instructions.getOrNull(returnIndex - 2)
+            val isDelegateInvoke = invokeInsn != null &&
+                (invokeInsn.isInvoke("INVOKE_STATIC_RANGE", abi.reference, resultRegister) ||
+                    invokeInsn.isInvoke("INVOKE_STATIC", abi.reference, resultRegister))
+            isDelegateInvoke &&
                 instructions.getOrNull(returnIndex - 1)
                     ?.isRegisterOperation("MOVE_RESULT", resultRegister) == true
         }) { "Malformed Always Autocorrect boolean return delegate in $definingClass->$name" }
@@ -138,12 +145,58 @@ internal fun MutableMethod.applyBooleanReturnOverrideDelegate(
 
     returns.asReversed().forEach { returnIndex ->
         val resultRegister = (instructions[returnIndex] as OneRegisterInstruction).registerA
-        addInstructions(
+        // Replace RETURN in-place so existing branch labels land on the delegate invocation
+        // rather than skipping straight to RETURN.
+        replaceInstruction(
             returnIndex,
+            RuntimeCallEmitter.invoke(returnDelegate, "v$resultRegister .. v$resultRegister"),
+        )
+        addInstructions(
+            returnIndex + 1,
             """
-                ${RuntimeCallEmitter.invoke(returnDelegate, "v$resultRegister")}
-
                 move-result v$resultRegister
+                return v$resultRegister
+            """.trimIndent(),
+        )
+    }
+}
+
+private fun MutableMethod.applyOptOutReturnOverrideBetween(
+    firstGateTarget: GboardMethodTarget,
+    returnDelegate: RuntimeCallId,
+) {
+    val abi = RuntimeAbiCatalog.abi(returnDelegate)
+    val instructions = implementation?.instructions
+        ?: error("No instructions in $definingClass->$name")
+    if (instructions.any { it.isMethodReference(abi.reference) }) {
+        return
+    }
+    val firstGateIndex = instructions.indexOfFirst { insn ->
+        val ref = (insn as? ReferenceInstruction)?.reference as? MethodReference
+        ref != null && firstGateTarget.matches(ref)
+    }
+    if (firstGateIndex <= 0) {
+        return
+    }
+    val returnsBeforeGate = returnInstructionIndices()
+        .filter { it < firstGateIndex && instructions[it].isOpcode("RETURN") }
+    // First return (index ~18) guards missing IME_SUPPLIES_AUTO_CORRECTION; subsequent
+    // early return before TypeNull checks the locale/app opt-out table (Lgba).
+    if (returnsBeforeGate.size < 2) {
+        return
+    }
+    val optOutReturns = returnsBeforeGate.drop(1)
+    optOutReturns.asReversed().forEach { returnIndex ->
+        val resultRegister = (instructions[returnIndex] as OneRegisterInstruction).registerA
+        replaceInstruction(
+            returnIndex,
+            RuntimeCallEmitter.invoke(returnDelegate, "v$resultRegister .. v$resultRegister"),
+        )
+        addInstructions(
+            returnIndex + 1,
+            """
+                move-result v$resultRegister
+                return v$resultRegister
             """.trimIndent(),
         )
     }

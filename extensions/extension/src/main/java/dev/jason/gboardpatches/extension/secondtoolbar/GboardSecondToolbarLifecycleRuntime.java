@@ -55,7 +55,15 @@ public final class GboardSecondToolbarLifecycleRuntime {
                 String effectiveToken = snapshot.effectiveToken(livePrimary);
                 ToolbarButton button = GboardPrimaryToolbarResolver.resolveButton(
                         context, effectiveToken, snapshot.catalog);
-                return new QuickChipState(true, snapshot.showWhileTyping, button);
+                boolean hideWhenPrimaryChipVisible =
+                        !GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM.equals(snapshot.mode)
+                                || (!effectiveToken.isEmpty()
+                                        && effectiveToken.equals(livePrimary));
+                return new QuickChipState(
+                        true,
+                        snapshot.showWhileTyping,
+                        button,
+                        hideWhenPrimaryChipVisible);
             } catch (Throwable failure) {
                 logWarningSafely("Quick chip loadState failed", failure);
                 return new QuickChipState(false, true, null);

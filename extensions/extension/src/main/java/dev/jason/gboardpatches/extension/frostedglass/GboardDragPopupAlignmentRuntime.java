@@ -1,10 +1,14 @@
 package dev.jason.gboardpatches.extension.frostedglass;
 
+import android.graphics.Insets;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
@@ -17,13 +21,15 @@ import java.util.WeakHashMap;
  *
  * <p>Stock Gboard computes {@code DragConfirmationPopupView.v(candidateView)} via
  * {@code ViewUtil.getViewBounds(candidateView, null, rect)}, which resolves relative to the
- * IME window DecorView rather than the full-screen popup window. When the IME window sits
- * below the status bar (or is height-locked by Frosted Glass), both the highlight drawable
- * and dragged suggestion card appear shifted upward unless translated by the screen-origin
- * delta between the IME view and popup window.
+ * IME window DecorView rather than the popup overlay window. When the IME window sits at a
+ * different screen origin than {@code PopupImeWindowManager} (or is height-locked by Frosted
+ * Glass), both the highlight drawable and dragged suggestion card appear shifted unless translated
+ * by the screen-origin delta between the candidate view and popup window.
  */
 public final class GboardDragPopupAlignmentRuntime {
     private static final WeakHashMap<View, WeakReference<View>> ACTIVE_CANDIDATES =
+            new WeakHashMap<>();
+    private static final WeakHashMap<View, Boolean> OBSERVED_POPUPS =
             new WeakHashMap<>();
     private static final ThreadLocal<Boolean> ADJUSTING_LAYOUT =
             ThreadLocal.withInitial(() -> Boolean.FALSE);
@@ -41,6 +47,7 @@ public final class GboardDragPopupAlignmentRuntime {
         try {
             activePopupRef = new WeakReference<>(popup);
             ACTIVE_CANDIDATES.put(popup, new WeakReference<>(candidateView));
+            ensurePopupObservers(popup);
         } catch (Throwable ignored) {
         }
     }
@@ -71,11 +78,11 @@ public final class GboardDragPopupAlignmentRuntime {
             if (targetView == trackedCandidate) {
                 int[] targetScreen = new int[2];
                 targetView.getLocationOnScreen(targetScreen);
-                // Before attachment in PopupImeWindowManager (FLAG_LAYOUT_IN_SCREEN at (0,0)),
-                // aligning rect to screen coordinates avoids status-bar top-inset shift on q.height;
-                // afterPopupLayout re-checks against actual popup.getLocationOnScreen().
                 if (hasNonZeroOrigin(targetScreen)) {
-                    rect.offsetTo(targetScreen[0], targetScreen[1]);
+                    int[] estimatedPopupOrigin = resolveEstimatedPopupOrigin(targetView);
+                    rect.offsetTo(
+                            targetScreen[0] - estimatedPopupOrigin[0],
+                            targetScreen[1] - estimatedPopupOrigin[1]);
                 }
             }
         } catch (Throwable ignored) {
@@ -119,7 +126,15 @@ public final class GboardDragPopupAlignmentRuntime {
                     || currentHighlight.height() <= 0) {
                 return;
             }
-            if (currentHighlight.left == desiredLeft && currentHighlight.top == desiredTop) {
+            View topSpacer = bindings.spacerField != null
+                    ? (View) bindings.spacerField.get(popup)
+                    : null;
+            ViewGroup.LayoutParams spacerLp = topSpacer != null ? topSpacer.getLayoutParams() : null;
+            boolean highlightMatches =
+                    currentHighlight.left == desiredLeft && currentHighlight.top == desiredTop;
+            boolean spacerMatches =
+                    spacerLp == null || desiredTop < 0 || spacerLp.height == desiredTop;
+            if (highlightMatches && spacerMatches) {
                 return;
             }
 
@@ -128,28 +143,24 @@ public final class GboardDragPopupAlignmentRuntime {
             highlight.setBounds(updatedSource);
             highlight.invalidateSelf();
 
-            View topSpacer = bindings.spacerField != null
-                    ? (View) bindings.spacerField.get(popup)
-                    : null;
-            if (topSpacer != null) {
-                ViewGroup.LayoutParams lp = topSpacer.getLayoutParams();
-                if (lp != null && lp.height != desiredTop && desiredTop >= 0) {
-                    lp.height = desiredTop;
-                    topSpacer.setLayoutParams(lp);
-                    int width = popup.getWidth();
-                    int height = popup.getHeight();
-                    if (width > 0 && height > 0) {
-                        ADJUSTING_LAYOUT.set(Boolean.TRUE);
-                        try {
-                            topSpacer.measure(
-                                    View.MeasureSpec.makeMeasureSpec(
-                                            width, View.MeasureSpec.EXACTLY),
-                                    View.MeasureSpec.makeMeasureSpec(
-                                            desiredTop, View.MeasureSpec.EXACTLY));
-                            topSpacer.layout(0, 0, width, desiredTop);
-                        } finally {
-                            ADJUSTING_LAYOUT.set(Boolean.FALSE);
-                        }
+            if (topSpacer != null && spacerLp != null && spacerLp.height != desiredTop && desiredTop >= 0) {
+                spacerLp.height = desiredTop;
+                topSpacer.setLayoutParams(spacerLp);
+                int width = popup.getWidth();
+                int height = popup.getHeight();
+                if (width > 0 && height > 0) {
+                    ADJUSTING_LAYOUT.set(Boolean.TRUE);
+                    try {
+                        popup.measure(
+                                View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY));
+                        popup.layout(
+                                popup.getLeft(),
+                                popup.getTop(),
+                                popup.getRight(),
+                                popup.getBottom());
+                    } finally {
+                        ADJUSTING_LAYOUT.set(Boolean.FALSE);
                     }
                 }
             }
@@ -188,8 +199,64 @@ public final class GboardDragPopupAlignmentRuntime {
                     cardDrawable.invalidateSelf();
                 }
             }
+            popup.invalidate();
         } catch (Throwable ignored) {
         }
+    }
+
+    private static void ensurePopupObservers(View popup) {
+        synchronized (OBSERVED_POPUPS) {
+            if (Boolean.TRUE.equals(OBSERVED_POPUPS.get(popup))) {
+                return;
+            }
+            OBSERVED_POPUPS.put(popup, Boolean.TRUE);
+        }
+        popup.addOnLayoutChangeListener((v, left, top, right, bottom, oL, oT, oR, oB) -> {
+            if (activePopupRef.get() == v) {
+                afterPopupLayout(v);
+            }
+        });
+        ViewTreeObserver.OnPreDrawListener preDrawListener = () -> {
+            if (activePopupRef.get() == popup
+                    && popup.isAttachedToWindow()
+                    && popup.getVisibility() == View.VISIBLE) {
+                afterPopupLayout(popup);
+            }
+            return true;
+        };
+        attachPreDrawObserver(popup, preDrawListener);
+        popup.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                attachPreDrawObserver(v, preDrawListener);
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+            }
+        });
+    }
+
+    private static void attachPreDrawObserver(
+            View popup,
+            ViewTreeObserver.OnPreDrawListener listener) {
+        ViewTreeObserver vto = popup.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            vto.removeOnPreDrawListener(listener);
+            vto.addOnPreDrawListener(listener);
+        }
+    }
+
+    private static int[] resolveEstimatedPopupOrigin(View candidateView) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsets insets = candidateView.getRootWindowInsets();
+            if (insets != null) {
+                Insets bars = insets.getInsetsIgnoringVisibility(
+                        WindowInsets.Type.statusBars() | WindowInsets.Type.displayCutout());
+                return new int[] {Math.max(0, bars.left), Math.max(0, bars.top)};
+            }
+        }
+        return new int[] {0, 0};
     }
 
     private static boolean hasNonZeroOrigin(int[] loc) {
@@ -359,6 +426,9 @@ public final class GboardDragPopupAlignmentRuntime {
     static void resetForTests() {
         activePopupRef.clear();
         ACTIVE_CANDIDATES.clear();
+        synchronized (OBSERVED_POPUPS) {
+            OBSERVED_POPUPS.clear();
+        }
         cachedBindings = null;
     }
 }

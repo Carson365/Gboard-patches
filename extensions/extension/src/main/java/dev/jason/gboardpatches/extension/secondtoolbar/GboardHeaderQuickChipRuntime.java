@@ -22,6 +22,7 @@ import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.view.ViewTreeObserver;
 import android.view.Window;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.EditorInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -63,6 +64,9 @@ public final class GboardHeaderQuickChipRuntime {
     private static View.OnLayoutChangeListener activeLayoutListener;
     private static Runnable pendingAttachRunnable;
     private static String activeTokenSignature = "";
+    private static volatile QuickChipState activeState;
+    private static volatile WeakReference<View> animatedChipRef = new WeakReference<>(null);
+    private static volatile Boolean animatedTargetVisible;
 
     private static final class PaddingReservation {
         int stockLeft;
@@ -97,11 +101,21 @@ public final class GboardHeaderQuickChipRuntime {
         public final boolean enabled;
         public final boolean showWhileTyping;
         public final ToolbarButton button;
+        public final boolean hideWhenPrimaryChipVisible;
 
         public QuickChipState(boolean enabled, boolean showWhileTyping, ToolbarButton button) {
+            this(enabled, showWhileTyping, button, true);
+        }
+
+        public QuickChipState(
+                boolean enabled,
+                boolean showWhileTyping,
+                ToolbarButton button,
+                boolean hideWhenPrimaryChipVisible) {
             this.enabled = enabled;
             this.showWhileTyping = showWhileTyping;
             this.button = button;
+            this.hideWhenPrimaryChipVisible = hideWhenPrimaryChipVisible;
         }
     }
 
@@ -197,6 +211,7 @@ public final class GboardHeaderQuickChipRuntime {
                 return;
             }
 
+            activeState = state;
             View chipView = ensureChipMounted(
                     overlayHost,
                     service,
@@ -206,7 +221,7 @@ public final class GboardHeaderQuickChipRuntime {
                     mountTarget.headerHolder,
                     host);
             updatePositionAndVisibility(
-                    overlayHost, mountTarget.headerHolder, chipView, state.showWhileTyping);
+                    overlayHost, mountTarget.headerHolder, chipView, state);
             installLayoutObservers(
                     overlayHost,
                     mountTarget.headerHolder,
@@ -345,15 +360,13 @@ public final class GboardHeaderQuickChipRuntime {
             ToolbarButton button) {
         int iconTint = resolveHeaderIconTint(headerHolder);
         boolean darkSurface = isLightForeground(iconTint);
-        int surfaceColor = darkSurface ? 0xD92B2D30 : 0xD9F0F4F8;
-        int strokeColor = darkSurface ? 0x2EFFFFFF : 0x22000000;
         int rippleColor = darkSurface ? 0x33FFFFFF : 0x24000000;
 
-        GradientDrawable pill = new GradientDrawable();
-        pill.setShape(GradientDrawable.OVAL);
-        pill.setColor(surfaceColor);
-        pill.setStroke(Math.max(1, dpToPx(context, 1) / 2), strokeColor);
-        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), pill, null));
+        // Match Gboard's native access point chip: transparent idle surface with borderless oval ripple.
+        GradientDrawable rippleMask = new GradientDrawable();
+        rippleMask.setShape(GradientDrawable.OVAL);
+        rippleMask.setColor(Color.WHITE);
+        chip.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), null, rippleMask));
 
         if (chip instanceof ViewGroup group && group.getChildCount() > 0) {
             View child = group.getChildAt(0);
@@ -361,19 +374,39 @@ public final class GboardHeaderQuickChipRuntime {
                 Drawable d = imageView.getDrawable().mutate();
                 d.setColorFilter(iconTint, PorterDuff.Mode.SRC_IN);
                 imageView.setImageDrawable(d);
+                ImageView nativeIcon = findReferenceChipImageView(headerHolder);
+                if (nativeIcon != null && nativeIcon.getWidth() > 0 && nativeIcon.getHeight() > 0) {
+                    int maxIcon = dpToPx(context, 26);
+                    int minIcon = dpToPx(context, 18);
+                    int targetIconSize = Math.max(
+                            minIcon, Math.min(maxIcon, Math.min(nativeIcon.getWidth(), nativeIcon.getHeight())));
+                    ViewGroup.LayoutParams lp = imageView.getLayoutParams();
+                    if (lp != null && (lp.width != targetIconSize || lp.height != targetIconSize)) {
+                        lp.width = targetIconSize;
+                        lp.height = targetIconSize;
+                        imageView.setLayoutParams(lp);
+                    }
+                }
             } else if (child instanceof TextView textView) {
                 textView.setTextColor(iconTint);
             }
         }
-        chip.setAlpha(button.disabled ? 0.38f : 1f);
+        if (chip.getVisibility() == View.VISIBLE && !Boolean.FALSE.equals(animatedTargetVisible)) {
+            chip.setAlpha(button.disabled ? 0.38f : 1f);
+        }
     }
 
     private static void updatePositionAndVisibility(
             ViewGroup overlayHost,
             View headerHolder,
             View chip,
-            boolean showWhileTyping) {
+            QuickChipState state) {
         if (chip == null || headerHolder == null || overlayHost == null) {
+            restoreHeaderSpaceReservation();
+            return;
+        }
+        if (state == null || !state.enabled || state.button == null) {
+            setChipVisibleAnimated(overlayHost, chip, false, 1f);
             restoreHeaderSpaceReservation();
             return;
         }
@@ -381,12 +414,13 @@ public final class GboardHeaderQuickChipRuntime {
         if (entryAnchor == null
                 || !isEffectivelyVisibleWithin(entryAnchor, overlayHost)
                 || (overlayHost.isAttachedToWindow() && !entryAnchor.isShown())) {
-            chip.setVisibility(View.GONE);
+            setChipVisibleAnimated(overlayHost, chip, false, 1f);
             restoreHeaderSpaceReservation();
             return;
         }
-        if (!showWhileTyping && isTypingSuggestionsActive(headerHolder)) {
-            chip.setVisibility(View.GONE);
+        if ((!state.showWhileTyping && isTypingSuggestionsActive(headerHolder))
+                || isCopiedPrimaryChipVisible(headerHolder, state)) {
+            setChipVisibleAnimated(overlayHost, chip, false, 1f);
             restoreHeaderSpaceReservation();
             return;
         }
@@ -405,7 +439,7 @@ public final class GboardHeaderQuickChipRuntime {
                 ? entryAnchor.getHeight()
                 : (entryAnchor.getLayoutParams() != null ? entryAnchor.getLayoutParams().height : 0);
         if (anchorWidth <= 0 || anchorHeight <= 0) {
-            chip.setVisibility(View.GONE);
+            setChipVisibleAnimated(overlayHost, chip, false, 1f);
             restoreHeaderSpaceReservation();
             return;
         }
@@ -435,7 +469,70 @@ public final class GboardHeaderQuickChipRuntime {
 
         chip.setTranslationX(targetX);
         chip.setTranslationY(targetY);
-        chip.setVisibility(View.VISIBLE);
+        setChipVisibleAnimated(overlayHost, chip, true, state.button.disabled ? 0.38f : 1f);
+    }
+
+    private static void setChipVisibleAnimated(
+            ViewGroup overlayHost,
+            View chip,
+            boolean visible,
+            float targetAlpha) {
+        View prevChip = animatedChipRef.get();
+        Boolean prevVisible = animatedTargetVisible;
+        if (prevChip == chip && prevVisible != null && prevVisible.booleanValue() == visible) {
+            if (visible && chip.getVisibility() == View.VISIBLE && !chip.hasTransientState()) {
+                chip.setAlpha(targetAlpha);
+            }
+            return;
+        }
+        animatedChipRef = new WeakReference<>(chip);
+        animatedTargetVisible = visible;
+        chip.animate().cancel();
+        if (!overlayHost.isAttachedToWindow()) {
+            chip.setAlpha(visible ? targetAlpha : 0f);
+            chip.setScaleX(1f);
+            chip.setScaleY(1f);
+            chip.setVisibility(visible ? View.VISIBLE : View.GONE);
+            return;
+        }
+        if (visible) {
+            if (chip.getVisibility() != View.VISIBLE) {
+                chip.setAlpha(0f);
+                chip.setScaleX(0.82f);
+                chip.setScaleY(0.82f);
+                chip.setVisibility(View.VISIBLE);
+            }
+            chip.animate()
+                    .alpha(targetAlpha)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(150L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(null)
+                    .start();
+        } else {
+            if (chip.getVisibility() != View.VISIBLE) {
+                chip.setVisibility(View.GONE);
+                chip.setAlpha(0f);
+                chip.setScaleX(1f);
+                chip.setScaleY(1f);
+                return;
+            }
+            chip.animate()
+                    .alpha(0f)
+                    .scaleX(0.82f)
+                    .scaleY(0.82f)
+                    .setDuration(110L)
+                    .setInterpolator(new DecelerateInterpolator())
+                    .withEndAction(() -> {
+                        if (animatedChipRef.get() == chip && Boolean.FALSE.equals(animatedTargetVisible)) {
+                            chip.setVisibility(View.GONE);
+                            chip.setScaleX(1f);
+                            chip.setScaleY(1f);
+                        }
+                    })
+                    .start();
+        }
     }
 
     private static void applyHeaderSpaceReservation(
@@ -694,6 +791,118 @@ public final class GboardHeaderQuickChipRuntime {
         return counts[1] > 0 && counts[0] < 2;
     }
 
+    static boolean isCopiedPrimaryChipVisible(View headerHolder, QuickChipState state) {
+        if (headerHolder == null || state == null || !state.enabled || state.button == null) {
+            return false;
+        }
+        int[] result = new int[2]; // [0] = visiblePrimaryChips, [1] = exactMatchFound
+        collectVisiblePrimaryChips(headerHolder, headerHolder, state.button, result, 0);
+        if (result[1] > 0) {
+            return true;
+        }
+        return state.hideWhenPrimaryChipVisible && result[0] > 0;
+    }
+
+    private static void collectVisiblePrimaryChips(
+            View current,
+            View headerHolder,
+            ToolbarButton button,
+            int[] result,
+            int depth) {
+        if (current == null || depth > 14 || current.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        Object tag = current.getTag();
+        String tagStr = tag instanceof String s ? s : "";
+        if (QUICK_CHIP_TAG.equals(tagStr)) {
+            return;
+        }
+        if (tagStr.contains(".for-access-point") && !tagStr.contains(".entry")) {
+            boolean hasWidth = !headerHolder.isLaidOut() || current.getWidth() > 0;
+            if (hasWidth) {
+                result[0]++;
+                if (matchesButtonIdentity(current, tagStr, button)) {
+                    result[1] = 1;
+                }
+            }
+            return;
+        }
+        if (current instanceof ViewGroup group) {
+            for (int index = 0; index < group.getChildCount(); index++) {
+                collectVisiblePrimaryChips(
+                        group.getChildAt(index), headerHolder, button, result, depth + 1);
+            }
+        }
+    }
+
+    private static boolean matchesButtonIdentity(View chip, String tagStr, ToolbarButton button) {
+        if (button == null) {
+            return false;
+        }
+        if (button.token != null && !button.token.isEmpty()) {
+            String lowerTag = tagStr.toLowerCase(java.util.Locale.ROOT);
+            String lowerToken = button.token.toLowerCase(java.util.Locale.ROOT);
+            if (lowerTag.contains(lowerToken)) {
+                return true;
+            }
+        }
+        String label = button.label == null ? "" : button.label.trim();
+        if (label.isEmpty()) {
+            return false;
+        }
+        return hasMatchingContentDescription(chip, label, 0);
+    }
+
+    private static boolean hasMatchingContentDescription(View view, String label, int depth) {
+        if (view == null || depth > 4 || view.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        CharSequence cd = view.getContentDescription();
+        if (cd != null && label.equalsIgnoreCase(cd.toString().trim())) {
+            return true;
+        }
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasMatchingContentDescription(group.getChildAt(i), label, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static ImageView findReferenceChipImageView(View headerHolder) {
+        View primaryChip = findFirstVisiblePrimaryChip(headerHolder, 0);
+        ImageView chipImage = findFirstImageView(primaryChip);
+        if (chipImage != null) {
+            return chipImage;
+        }
+        return findFirstImageView(findEntryTaggedViewRecursive(headerHolder, 0));
+    }
+
+    private static View findFirstVisiblePrimaryChip(View current, int depth) {
+        if (current == null || depth > 14 || current.getVisibility() != View.VISIBLE) {
+            return null;
+        }
+        Object tag = current.getTag();
+        String tagStr = tag instanceof String s ? s : "";
+        if (QUICK_CHIP_TAG.equals(tagStr)) {
+            return null;
+        }
+        if (tagStr.contains(".for-access-point") && !tagStr.contains(".entry")) {
+            return current;
+        }
+        if (current instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findFirstVisiblePrimaryChip(group.getChildAt(i), depth + 1);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
     private static void collectHeaderContentCounts(View current, int[] counts, int depth) {
         if (current == null || depth > 14 || current.getVisibility() != View.VISIBLE) {
             return;
@@ -738,6 +947,7 @@ public final class GboardHeaderQuickChipRuntime {
                     detachNow();
                     return true;
                 }
+                activeState = latest;
                 if (chip == null || chip.getParent() != overlayHost) {
                     chip = ensureChipMounted(
                             overlayHost,
@@ -751,7 +961,7 @@ public final class GboardHeaderQuickChipRuntime {
                     styleChipView(chip, service, headerHolder, latest.button);
                 }
                 updatePositionAndVisibility(
-                        overlayHost, headerHolder, chip, latest.showWhileTyping);
+                        overlayHost, headerHolder, chip, latest);
             } catch (Throwable ignored) {
             }
             return true;
@@ -764,8 +974,9 @@ public final class GboardHeaderQuickChipRuntime {
                 }
                 View chip = activeChip.get();
                 if (chip != null) {
+                    QuickChipState latest = activeState != null ? activeState : state;
                     updatePositionAndVisibility(
-                            overlayHost, headerHolder, chip, state.showWhileTyping);
+                            overlayHost, headerHolder, chip, latest);
                 }
             } catch (Throwable ignored) {
             }
@@ -994,6 +1205,12 @@ public final class GboardHeaderQuickChipRuntime {
             chip = activeChip.get();
             activeChip.clear();
             activeTokenSignature = "";
+            activeState = null;
+            animatedChipRef.clear();
+            animatedTargetVisible = null;
+        }
+        if (chip != null) {
+            chip.animate().cancel();
         }
         removeFromParent(chip);
     }
@@ -1032,6 +1249,9 @@ public final class GboardHeaderQuickChipRuntime {
             activeEditor.clear();
             quickChipHost = null;
             activeTokenSignature = "";
+            activeState = null;
+            animatedChipRef.clear();
+            animatedTargetVisible = null;
         }
     }
 }
