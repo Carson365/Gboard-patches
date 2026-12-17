@@ -65,6 +65,58 @@ public final class GboardDragPopupAlignmentTest {
         assertEquals(1524, popup.card.getBounds().top);
     }
 
+    @Test
+    public void alignsUsingStatusBarInsetsAndRealignsOnPreDrawWhenPopupRelayoutChangesOrigin() {
+        Context context = RuntimeEnvironment.getApplication();
+
+        android.view.WindowInsets statusInsets = new android.view.WindowInsets.Builder()
+                .setInsetsIgnoringVisibility(
+                        android.view.WindowInsets.Type.statusBars(),
+                        android.graphics.Insets.of(0, 199, 0, 0))
+                .build();
+        ScreenPositionedView candidate = new ScreenPositionedView(context, 108, 2013) {
+            @Override
+            public android.view.WindowInsets getRootWindowInsets() {
+                return statusInsets;
+            }
+        };
+        candidate.attachForTest();
+        candidate.layout(0, 0, 290, 108);
+
+        FakeDragPopup popup = new FakeDragPopup(context, 0, 199);
+        popup.spacer.setLayoutParams(new FrameLayout.LayoutParams(1344, 1706));
+        popup.addView(popup.spacer);
+        popup.addView(popup.trashIcon);
+        popup.trashIcon.layout(620, 1400, 724, 1504);
+        popup.layout(0, 0, 1344, 2793);
+
+        GboardDragPopupAlignmentRuntime.beginShow(popup, candidate);
+
+        // Pre-attach estimate subtracts StatusBar top inset (199) from screen Y (2013) -> 1814.
+        Rect preAttachRect = GboardDragPopupAlignmentRuntime.adjustViewRect(
+                candidate, new Rect(108, 1706, 398, 1814));
+        assertEquals(new Rect(108, 1814, 398, 1922), preAttachRect);
+
+        // Simulate stale pre-relayout coordinates (top = 2013), then popup attaches at y = 199
+        // and dispatches onPreDraw right before drawing.
+        popup.highlight.setBounds(new Rect(108, 2013, 398, 2121));
+        popup.spacer.getLayoutParams().height = 2013;
+        popup.tracker.prepare(
+                new Rect(108, 2013, 398, 2121),
+                new Rect(620, 1400, 724, 1504),
+                200f,
+                2040f);
+        popup.card.setBounds(popup.tracker.currentBounds());
+
+        popup.setVisibility(View.VISIBLE);
+        popup.attachForTest();
+        popup.getViewTreeObserver().dispatchOnPreDraw();
+
+        assertEquals(new Rect(108, 1814, 398, 1922), popup.highlight.getBounds());
+        assertEquals(1814, popup.spacer.getLayoutParams().height);
+        assertEquals(1814, popup.card.getBounds().top);
+    }
+
     private static class ScreenPositionedView extends View {
         private final int screenX;
         private final int screenY;

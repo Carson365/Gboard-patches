@@ -976,6 +976,27 @@ public final class GboardSecondToolbarTest {
         showWhileTyping[0] = true;
         GboardHeaderQuickChipRuntime.refreshNowForTest();
         assertTrue(96 + contentContainer.getPaddingLeft() > chipRight);
+        assertEquals(View.VISIBLE, chip.getVisibility());
+        assertTrue(chip.getBackground() instanceof android.graphics.drawable.RippleDrawable);
+        android.graphics.drawable.RippleDrawable ripple =
+                (android.graphics.drawable.RippleDrawable) chip.getBackground();
+        assertNull(ripple.findDrawableByLayerId(android.R.id.background));
+
+        // When the copied primary chip becomes visible in the toolbar, Quick Chip hides so it does not duplicate it.
+        android.widget.ImageView primaryChip = new android.widget.ImageView(service);
+        primaryChip.setTag("access_point.clipboard.for-access-point");
+        primaryChip.setVisibility(View.VISIBLE);
+        contentContainer.addView(primaryChip, new LinearLayout.LayoutParams(96, 96));
+        primaryChip.layout(100, 12, 196, 108);
+        GboardHeaderQuickChipRuntime.refreshNowForTest();
+        assertEquals(View.GONE, chip.getVisibility());
+        assertEquals(0, contentContainer.getPaddingLeft());
+
+        // When typing hides the primary bar chip again, Quick Chip reappears.
+        primaryChip.setVisibility(View.GONE);
+        GboardHeaderQuickChipRuntime.refreshNowForTest();
+        assertEquals(View.VISIBLE, chip.getVisibility());
+        assertTrue(96 + contentContainer.getPaddingLeft() > chipRight);
 
         GboardHeaderQuickChipRuntime.onSessionEnded();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
