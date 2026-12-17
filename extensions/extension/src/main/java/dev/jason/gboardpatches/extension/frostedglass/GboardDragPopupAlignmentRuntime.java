@@ -217,7 +217,9 @@ public final class GboardDragPopupAlignmentRuntime {
             }
         });
         ViewTreeObserver.OnPreDrawListener preDrawListener = () -> {
-            if (activePopupRef.get() == popup && popup.isAttachedToWindow() && popup.isShown()) {
+            if (activePopupRef.get() == popup
+                    && popup.isAttachedToWindow()
+                    && popup.getVisibility() == View.VISIBLE) {
                 afterPopupLayout(popup);
             }
             return true;
