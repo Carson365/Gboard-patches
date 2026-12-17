@@ -84,15 +84,15 @@ public final class GboardAlwaysAutocorrectRuntime {
                 snapshot, resolveCurrentEditorInfo());
     }
 
-    public static boolean applyBypassTypeNullGate(boolean blockedByStock) {
-        if (!blockedByStock) {
-            return false;
+    public static boolean applyBypassTypeNullGate(boolean stockIsClassText) {
+        if (stockIsClassText) {
+            return true;
         }
         GboardAlwaysAutocorrectSettings.Snapshot snapshot = loadActiveSnapshot();
         if (snapshot == null) {
-            return true;
+            return false;
         }
-        return !GboardAlwaysAutocorrectPolicy.shouldBypassTypeNullGate(
+        return GboardAlwaysAutocorrectPolicy.shouldBypassNonTextClassGate(
                 snapshot, resolveCurrentEditorInfo());
     }
 
@@ -104,7 +104,43 @@ public final class GboardAlwaysAutocorrectRuntime {
         if (snapshot == null) {
             return true;
         }
-        return !GboardAlwaysAutocorrectPolicy.shouldBypassNumericDateTimeGate(
+        EditorInfo editorInfo = resolveCurrentEditorInfo();
+        boolean bypass = GboardAlwaysAutocorrectPolicy.shouldBypassNumericDateTimeGate(
+                snapshot, editorInfo)
+                || GboardAlwaysAutocorrectPolicy.shouldBypassPasswordGate(snapshot, editorInfo);
+        return !bypass;
+    }
+
+    public static int filterPasswordVariationGate(int stockVariation) {
+        GboardAlwaysAutocorrectSettings.Snapshot snapshot = loadActiveSnapshot();
+        if (snapshot != null && GboardAlwaysAutocorrectPolicy.shouldBypassPasswordGate(
+                snapshot, resolveCurrentEditorInfo())) {
+            return 0;
+        }
+        return stockVariation;
+    }
+
+    public static boolean applyBypassEmailDecoderGate(boolean stockIsEmail) {
+        if (!stockIsEmail) {
+            return false;
+        }
+        GboardAlwaysAutocorrectSettings.Snapshot snapshot = loadActiveSnapshot();
+        if (snapshot == null) {
+            return true;
+        }
+        return !GboardAlwaysAutocorrectPolicy.shouldBypassEmailDecoderGate(
+                snapshot, resolveCurrentEditorInfo());
+    }
+
+    public static boolean applyBypassSearchDecoderGate(boolean stockIsSearch) {
+        if (!stockIsSearch) {
+            return false;
+        }
+        GboardAlwaysAutocorrectSettings.Snapshot snapshot = loadActiveSnapshot();
+        if (snapshot == null) {
+            return true;
+        }
+        return !GboardAlwaysAutocorrectPolicy.shouldBypassSearchDecoderGate(
                 snapshot, resolveCurrentEditorInfo());
     }
 

@@ -32,7 +32,7 @@ public final class GboardAlwaysAutocorrectPolicy {
                 || variation == TYPE_TEXT_VARIATION_WEB_PASSWORD))
                 || (typeClass == InputType.TYPE_CLASS_NUMBER
                 && variation == TYPE_NUMBER_VARIATION_PASSWORD);
-        boolean isTypeNull = inputType == InputType.TYPE_NULL;
+        boolean isTypeNull = typeClass == InputType.TYPE_NULL;
         boolean isNumericOrDateTime = !isPassword
                 && (typeClass == InputType.TYPE_CLASS_NUMBER
                 || typeClass == InputType.TYPE_CLASS_PHONE
@@ -75,7 +75,8 @@ public final class GboardAlwaysAutocorrectPolicy {
             return snapshot.forcePassword;
         }
         if (profile.isTypeNull) {
-            return snapshot.forceTypeNull;
+            return snapshot.forceTypeNull
+                    || (profile.hasNoSuggestionsFlag && snapshot.forceAppOptOut);
         }
         if (profile.isNumericOrDateTime) {
             return snapshot.forceNumericDateTime;
@@ -141,6 +142,43 @@ public final class GboardAlwaysAutocorrectPolicy {
                 && snapshot.enabled
                 && snapshot.forceNumericDateTime
                 && classify(editorInfo).isNumericOrDateTime;
+    }
+
+    public static boolean shouldBypassNonTextClassGate(
+            GboardAlwaysAutocorrectSettings.Snapshot snapshot,
+            EditorInfo editorInfo) {
+        return shouldForceAutocorrect(snapshot, editorInfo);
+    }
+
+    public static boolean shouldBypassPasswordGate(
+            GboardAlwaysAutocorrectSettings.Snapshot snapshot,
+            EditorInfo editorInfo) {
+        return snapshot != null
+                && snapshot.enabled
+                && snapshot.forcePassword
+                && classify(editorInfo).isPassword;
+    }
+
+    public static boolean shouldBypassEmailDecoderGate(
+            GboardAlwaysAutocorrectSettings.Snapshot snapshot,
+            EditorInfo editorInfo) {
+        return snapshot != null
+                && snapshot.enabled
+                && snapshot.forceEmail
+                && classify(editorInfo).isEmail;
+    }
+
+    public static boolean shouldBypassSearchDecoderGate(
+            GboardAlwaysAutocorrectSettings.Snapshot snapshot,
+            EditorInfo editorInfo) {
+        if (!shouldForceAutocorrect(snapshot, editorInfo)) {
+            return false;
+        }
+        FieldProfile profile = classify(editorInfo);
+        int imeAction = editorInfo.imeOptions & EditorInfo.IME_MASK_ACTION;
+        return profile.isSearchOrFilter
+                || profile.isUri
+                || imeAction == EditorInfo.IME_ACTION_GO;
     }
 
     public static final class FieldProfile {

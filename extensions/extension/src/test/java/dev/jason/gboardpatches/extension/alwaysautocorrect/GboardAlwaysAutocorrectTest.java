@@ -133,6 +133,61 @@ public final class GboardAlwaysAutocorrectTest {
         assertEquals(5, sections.get(2).getItems().size());
     }
 
+    @Test
+    public void runtimeGatesForceAllEnabledScenariosIncludingTypeNullPasswordEmailAndSearch() {
+        Context context = RuntimeEnvironment.getApplication();
+        if (context.getApplicationInfo().metaData == null) {
+            context.getApplicationInfo().metaData = new android.os.Bundle();
+        }
+        context.getApplicationInfo().metaData.putBoolean(
+                dev.jason.gboardpatches.extension.settings.GboardPatchesFeatureAvailability.FEATURE_ALWAYS_AUTOCORRECT,
+                true);
+        GboardAlwaysAutocorrectSettings.writeEnabled(context, true);
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_URI, true);
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_EMAIL, true);
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_TYPE_NULL, true);
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_NUMERIC_DATETIME, true);
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_PASSWORD, true);
+        GboardAlwaysAutocorrectRuntime.onCreate(context);
+
+        EditorInfo rawNull = info(InputType.TYPE_NULL, 0);
+        GboardAlwaysAutocorrectRuntime.beginEval(rawNull);
+        assertTrue(GboardAlwaysAutocorrectRuntime.applyBypassTypeNullGate(false));
+
+        EditorInfo nullNoSuggest = info(InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0);
+        GboardAlwaysAutocorrectRuntime.beginEval(nullNoSuggest);
+        assertTrue(GboardAlwaysAutocorrectRuntime.applyBypassTypeNullGate(false));
+
+        EditorInfo numeric = info(InputType.TYPE_CLASS_NUMBER, 0);
+        GboardAlwaysAutocorrectRuntime.beginEval(numeric);
+        assertTrue(GboardAlwaysAutocorrectRuntime.applyBypassTypeNullGate(false));
+        assertFalse(GboardAlwaysAutocorrectRuntime.applyBypassNumericDateTimeGate(true));
+
+        EditorInfo numPassword = info(InputType.TYPE_CLASS_NUMBER | 0x10, 0);
+        GboardAlwaysAutocorrectRuntime.beginEval(numPassword);
+        assertTrue(GboardAlwaysAutocorrectRuntime.applyBypassTypeNullGate(false));
+        assertFalse(GboardAlwaysAutocorrectRuntime.applyBypassNumericDateTimeGate(true));
+
+        EditorInfo password = info(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, 0);
+        GboardAlwaysAutocorrectRuntime.beginEval(password);
+        assertEquals(0, GboardAlwaysAutocorrectRuntime.filterPasswordVariationGate(0x80));
+
+        EditorInfo email = info(
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, 0);
+        GboardAlwaysAutocorrectRuntime.beginEval(email);
+        assertFalse(GboardAlwaysAutocorrectRuntime.applyBypassEmailDecoderGate(true));
+
+        EditorInfo search = info(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH);
+        GboardAlwaysAutocorrectRuntime.beginEval(search);
+        assertFalse(GboardAlwaysAutocorrectRuntime.applyBypassSearchDecoderGate(true));
+    }
+
     private static EditorInfo info(int inputType, int imeOptions) {
         EditorInfo editorInfo = new EditorInfo();
         editorInfo.inputType = inputType;

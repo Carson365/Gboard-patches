@@ -12,12 +12,15 @@ import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import dev.jason.gboardpatches.patches.gboard.shared.generated.GboardVersionBindings
 import dev.jason.gboardpatches.patches.gboard.shared.addHelperMethodIfMissing
+import dev.jason.gboardpatches.patches.gboard.shared.applyEntryLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.applyVoidExitLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.findMutableMethodOrThrow
 import dev.jason.gboardpatches.patches.gboard.shared.gboardPatchesExtensionCarrierPatch
 import dev.jason.gboardpatches.patches.gboard.shared.isMethodReference
+import dev.jason.gboardpatches.patches.gboard.shared.isOpcode
 import dev.jason.gboardpatches.patches.gboard.shared.methodCallIndices
 import dev.jason.gboardpatches.patches.gboard.shared.mutableClass
+import dev.jason.gboardpatches.patches.gboard.shared.returnInstructionIndices
 import dev.jason.gboardpatches.patches.gboard.shared.runtimeabi.RuntimeAbiCatalog
 import dev.jason.gboardpatches.patches.gboard.shared.runtimeabi.RuntimeCallEmitter
 import dev.jason.gboardpatches.patches.gboard.shared.runtimeabi.RuntimeCallId
@@ -46,6 +49,7 @@ internal val gboardFrostedGlassLifecyclePatch = bytecodePatch(description = "在
         }
         mutableClass(onConfigureWindow.ownerDescriptor).installComputeInsetsClamp()
         mutableClass(INPUT_VIEW_CLASS).installInputViewPaddingFilter()
+        mutableClass(DRAG_CONFIRMATION_POPUP_VIEW_CLASS).installDragPopupAlignment()
         val nav = applyNavBar.resolve(this)
         check(nav.accessFlags and AccessFlags.STATIC.value == 0 && nav.returnType == "V"
             && nav.parameterTypes == listOf("Landroid/view/Window;", modelType))
@@ -160,8 +164,67 @@ private const val COMPUTE_INSETS_NAME = "onComputeInsets"
 private const val COMPUTE_INSETS_TYPE = "Landroid/inputmethodservice/InputMethodService\$Insets;"
 private const val INPUT_VIEW_CLASS =
     "Lcom/google/android/libraries/inputmethod/inputview/InputView;"
+private const val DRAG_CONFIRMATION_POPUP_VIEW_CLASS =
+    "Lcom/google/android/libraries/inputmethod/widgets/DragConfirmationPopupView;"
 private const val SET_PADDING_NAME = "setPadding"
 private const val SET_PADDING_RELATIVE_NAME = "setPaddingRelative"
+
+internal fun MutableClass.installDragPopupAlignment() {
+    val showMethod = methods.singleOrNull { method ->
+        method.accessFlags and AccessFlags.STATIC.value == 0 &&
+            method.parameterTypes.size == 7 &&
+            method.parameterTypes[0] == "Lcom/google/android/libraries/inputmethod/widgets/SoftKeyboardView;" &&
+            method.parameterTypes[1] == "Landroid/view/View;" &&
+            method.parameterTypes[2] == "F" &&
+            method.parameterTypes[3] == "F"
+    } ?: error("Could not find DragConfirmationPopupView show method in $type")
+    showMethod.applyEntryLifecycleDelegate(
+        RuntimeCallId.FROSTED_GLASS_RUNTIME_DRAG_POPUP_BEGIN_SHOW,
+        "p0, p2",
+    )
+
+    val viewBoundsMethod = methods.singleOrNull { method ->
+        method.accessFlags and AccessFlags.STATIC.value != 0 &&
+            method.parameterTypes == listOf("Landroid/view/View;") &&
+            method.returnType == "Landroid/graphics/Rect;"
+    } ?: error("Could not find DragConfirmationPopupView view-bounds helper in $type")
+    viewBoundsMethod.apply {
+        val adjustAbi = RuntimeAbiCatalog.abi(
+            RuntimeCallId.FROSTED_GLASS_RUNTIME_DRAG_POPUP_ADJUST_RECT,
+        )
+        val instructions = implementation?.instructions
+            ?: error("No instructions in $definingClass->$name")
+        if (instructions.none { it.isMethodReference(adjustAbi.reference) }) {
+            val returns = returnInstructionIndices().filter {
+                instructions[it].isOpcode("RETURN_OBJECT")
+            }
+            check(returns.isNotEmpty()) { "No RETURN_OBJECT in $definingClass->$name" }
+            returns.asReversed().forEach { returnIndex ->
+                val resultRegister = (instructions[returnIndex] as OneRegisterInstruction).registerA
+                addInstructions(
+                    returnIndex,
+                    """
+                        ${RuntimeCallEmitter.invoke(
+                        RuntimeCallId.FROSTED_GLASS_RUNTIME_DRAG_POPUP_ADJUST_RECT,
+                        "p0, v$resultRegister",
+                    )}
+                        move-result-object v$resultRegister
+                    """.trimIndent(),
+                )
+            }
+        }
+    }
+
+    val onLayoutMethod = methods.singleOrNull { method ->
+        method.name == "onLayout" &&
+            method.parameterTypes == listOf("Z", "I", "I", "I", "I") &&
+            method.returnType == "V"
+    } ?: error("Could not find onLayout in $type")
+    onLayoutMethod.applyVoidExitLifecycleDelegate(
+        RuntimeCallId.FROSTED_GLASS_RUNTIME_DRAG_POPUP_AFTER_LAYOUT,
+        "p0",
+    )
+}
 
 /** Replaces the applied model at entry and lets the runtime re-style the Window at exit. */
 internal fun MutableMethod.applySeamlessNavBarDelegates(

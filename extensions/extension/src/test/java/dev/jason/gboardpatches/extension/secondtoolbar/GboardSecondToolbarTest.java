@@ -898,19 +898,32 @@ public final class GboardSecondToolbarTest {
         TestImeService service = Robolectric.buildService(TestImeService.class).create().get();
         service.installKeyboardHierarchy();
 
+        LinearLayout headerRow = new LinearLayout(service);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setLayoutParams(new FrameLayout.LayoutParams(1080, 120));
+
         android.widget.ImageView toolsEntry = new android.widget.ImageView(service);
         toolsEntry.setTag("access_point.entry");
         toolsEntry.setClickable(true);
-        toolsEntry.setLayoutParams(new FrameLayout.LayoutParams(96, 96));
-        toolsEntry.layout(0, 12, 96, 108);
-        service.headerHolder.addView(toolsEntry);
+        toolsEntry.setLayoutParams(new LinearLayout.LayoutParams(96, 96));
+        headerRow.addView(toolsEntry);
+
+        LinearLayout contentContainer = new LinearLayout(service);
+        contentContainer.setOrientation(LinearLayout.HORIZONTAL);
+        contentContainer.setLayoutParams(new LinearLayout.LayoutParams(984, 120));
 
         android.widget.TextView suggestionChip = new android.widget.TextView(service);
         suggestionChip.setText("hello");
         suggestionChip.setVisibility(View.VISIBLE);
-        service.headerHolder.addView(suggestionChip);
+        contentContainer.addView(suggestionChip, new LinearLayout.LayoutParams(160, 120));
+
+        headerRow.addView(contentContainer);
+        service.headerHolder.addView(headerRow);
 
         service.headerHolder.layout(0, 0, 1080, 120);
+        headerRow.layout(0, 0, 1080, 120);
+        toolsEntry.layout(0, 12, 96, 108);
+        contentContainer.layout(96, 0, 1080, 120);
         View inputArea = service.getWindow().getWindow().findViewById(android.R.id.inputArea);
         inputArea.layout(0, 0, 1080, 720);
 
@@ -949,6 +962,8 @@ public final class GboardSecondToolbarTest {
         assertNotNull(chip);
         assertEquals(View.VISIBLE, chip.getVisibility());
         assertTrue(chip.getTranslationX() >= 96f);
+        float chipRight = chip.getTranslationX() + chip.getLayoutParams().width;
+        assertTrue(96 + contentContainer.getPaddingLeft() > chipRight);
 
         assertTrue(chip.performClick());
         assertEquals(List.of("clipboard"), triggered);
@@ -956,6 +971,15 @@ public final class GboardSecondToolbarTest {
         showWhileTyping[0] = false;
         GboardHeaderQuickChipRuntime.refreshNowForTest();
         assertEquals(View.GONE, chip.getVisibility());
+        assertEquals(0, contentContainer.getPaddingLeft());
+
+        showWhileTyping[0] = true;
+        GboardHeaderQuickChipRuntime.refreshNowForTest();
+        assertTrue(96 + contentContainer.getPaddingLeft() > chipRight);
+
+        GboardHeaderQuickChipRuntime.onSessionEnded();
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(0, contentContainer.getPaddingLeft());
     }
 
     public static final class TestImeService extends InputMethodService {
