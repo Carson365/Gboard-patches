@@ -127,4 +127,54 @@ public final class GboardSwipeDismissGestureTest {
         Assert.assertFalse(gesture.isTracking());
         Assert.assertFalse(gesture.isConsumed());
     }
+
+    @Test
+    public void shortHoldBeforeFastDownSwipeCannotDismiss() {
+        GboardSwipeDismissGesture gesture = new GboardSwipeDismissGesture();
+        gesture.begin(true, 0, 100f, 20f, 1000L);
+
+        // Finger rests inside slop for 160ms (>= 140ms initial dwell budget), then flicks down.
+        Assert.assertFalse(gesture.move(0, 102f, 22f, 1f, 8f, 1160L, 400L));
+        Assert.assertFalse(gesture.isTracking());
+        Assert.assertFalse(gesture.move(0, 102f, 95f, 1f, 8f, 1230L, 400L));
+        Assert.assertFalse(gesture.isConsumed());
+    }
+
+    @Test
+    public void jitterPastSlopThenHoldThenSwipeCannotDismiss() {
+        GboardSwipeDismissGesture gesture = new GboardSwipeDismissGesture();
+        gesture.begin(true, 0, 100f, 20f, 1000L);
+
+        // Initial jitter crosses 8px slop at 25ms, then finger holds near the same spot for 120ms.
+        Assert.assertFalse(gesture.move(0, 100f, 30f, 1f, 8f, 1025L, 400L));
+        Assert.assertFalse(gesture.move(0, 100f, 31f, 1f, 8f, 1145L, 400L));
+        Assert.assertFalse(gesture.isTracking());
+
+        // Subsequent fast downward swipe cannot dismiss.
+        Assert.assertFalse(gesture.move(0, 100f, 100f, 1f, 8f, 1210L, 400L));
+        Assert.assertFalse(gesture.isConsumed());
+    }
+
+    @Test
+    public void midDragPauseBeforeThresholdCannotDismiss() {
+        GboardSwipeDismissGesture gesture = new GboardSwipeDismissGesture();
+        gesture.begin(true, 0, 100f, 20f, 1000L);
+
+        Assert.assertFalse(gesture.move(0, 100f, 40f, 1f, 8f, 1030L, 400L));
+        Assert.assertFalse(gesture.move(0, 100f, 41f, 1f, 8f, 1145L, 400L));
+        Assert.assertFalse(gesture.isTracking());
+        Assert.assertFalse(gesture.move(0, 100f, 90f, 1f, 8f, 1210L, 400L));
+        Assert.assertFalse(gesture.isConsumed());
+    }
+
+    @Test
+    public void quickContinuousMultiStepFlickDismisses() {
+        GboardSwipeDismissGesture gesture = new GboardSwipeDismissGesture();
+        gesture.begin(true, 0, 100f, 20f, 1000L);
+
+        Assert.assertFalse(gesture.move(0, 100f, 32f, 1f, 8f, 1030L, 400L));
+        Assert.assertFalse(gesture.move(0, 101f, 48f, 1f, 8f, 1060L, 400L));
+        Assert.assertTrue(gesture.move(0, 102f, 72f, 1f, 8f, 1090L, 400L));
+        Assert.assertTrue(gesture.isConsumed());
+    }
 }
