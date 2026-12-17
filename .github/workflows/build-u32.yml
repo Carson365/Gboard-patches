@@ -48,7 +48,48 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.repository_owner }}
           GITHUB_TOKEN: ${{ secrets.MORPHE_PACKAGES_TOKEN }}
-        run: ./gradlew :extensions:extension:test :patches:test :patches:buildAndroid generatePatchesList --console=plain
+        run: |
+          set -o pipefail
+          ./gradlew :extensions:extension:test :patches:test :patches:buildAndroid generatePatchesList --continue --console=plain 2>&1 | tee /tmp/gradle-build.log
+
+      - name: Report Failure Details
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, xml.etree.ElementTree as ET
+          def emit(kind, title, msg):
+              safe = msg.replace("%", "%25").replace("\r", "").replace("\n", "%0A")[:3500]
+              print(f"::{kind} title={title}::{safe}")
+          failures = []
+          for p in sorted(pathlib.Path(".").rglob("build/test-results/**/*.xml")):
+              try:
+                  root = ET.parse(p).getroot()
+              except Exception:
+                  continue
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          cname = tc.attrib.get("classname", "").split(".")[-1]
+                          tname = tc.attrib.get("name", "")
+                          msg = el.attrib.get("message", "") or (el.text or "").strip().splitlines()[0:1]
+                          if isinstance(msg, list):
+                              msg = msg[0] if msg else ""
+                          body = (el.text or "").strip()
+                          failures.append((f"{cname}#{tname}", f"{msg}\n{body}"[:1200]))
+          if failures:
+              chunk = "\n---\n".join(f"[{name}] {body}" for name, body in failures[:8])
+              emit("error", f"Failed Tests ({len(failures)})", chunk)
+              with open("/dev/null") as _:
+                  pass
+          log_path = pathlib.Path("/tmp/gradle-build.log")
+          if log_path.exists():
+              lines = log_path.read_text(errors="replace").splitlines()
+              err_lines = [l for l in lines if re.search(r"(^e: |error:|Execution failed|> Task .* FAILED|What went wrong|FAILURE:)", l)]
+              tail = "\n".join(lines[-80:])
+              summary = "MATCHED ERRORS:\n" + "\n".join(err_lines[-40:]) + "\n\nLOG TAIL:\n" + tail
+              emit("error", "Gradle Failure Log", summary)
+          PY
 
       - name: Upload Morphe Bundle Artifact
         uses: actions/upload-artifact@v4
