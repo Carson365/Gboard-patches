@@ -138,12 +138,7 @@ internal fun MutableMethod.applyAfterBooleanTargetCallDelegate(
     val insertionPoints = instructions.indices.filter { index ->
         val ref = (instructions[index] as? ReferenceInstruction)?.reference as? MethodReference
             ?: return@filter false
-        targets.any { target ->
-            ref.definingClass == target.classType &&
-                ref.name == target.name &&
-                ref.parameterTypes.toList() == target.parameterTypes &&
-                ref.returnType == target.returnType
-        }
+        targets.any { target -> target.matches(ref) }
     }
     check(insertionPoints.isNotEmpty()) {
         "Could not find target calls ${targets.map { it.name }} in $definingClass->$name"

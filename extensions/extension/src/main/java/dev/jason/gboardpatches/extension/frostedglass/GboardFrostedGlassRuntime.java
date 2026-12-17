@@ -2566,7 +2566,6 @@ public final class GboardFrostedGlassRuntime {
             unlockImeHeight(window, state);
             return;
         }
-        if (state.paddingRelayoutPending) return;
         View decor = window.getDecorView();
         if (decor == null) return;
         View root = resolveKeyboardRoot(decor, state);
@@ -2575,6 +2574,7 @@ public final class GboardFrostedGlassRuntime {
             unlockImeHeight(window, state);
             return;
         }
+        if (state.paddingRelayoutPending) return;
         View inputView = findAncestorInputView(root);
         if (inputView == null) {
             reassertLockedImeHeight(window, state);

@@ -354,7 +354,9 @@ public final class GboardHeaderQuickChipRuntime {
             return;
         }
         View entryAnchor = findVisibleToolsEntryAnchor(headerHolder);
-        if (entryAnchor == null || !headerHolder.isShown() || !entryAnchor.isShown()) {
+        if (entryAnchor == null
+                || !isEffectivelyVisibleWithin(entryAnchor, overlayHost)
+                || (overlayHost.isAttachedToWindow() && !entryAnchor.isShown())) {
             chip.setVisibility(View.GONE);
             return;
         }
@@ -430,6 +432,21 @@ public final class GboardHeaderQuickChipRuntime {
             }
         }
         return new float[] {dx, dy};
+    }
+
+    private static boolean isEffectivelyVisibleWithin(View view, View root) {
+        View current = view;
+        while (current != null) {
+            if (current.getVisibility() != View.VISIBLE) {
+                return false;
+            }
+            if (current == root) {
+                return true;
+            }
+            ViewParent parent = current.getParent();
+            current = parent instanceof View v ? v : null;
+        }
+        return false;
     }
 
     static View findVisibleToolsEntryAnchor(View root) {
