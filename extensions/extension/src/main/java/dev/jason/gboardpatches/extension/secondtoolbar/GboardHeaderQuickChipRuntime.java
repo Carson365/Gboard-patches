@@ -544,7 +544,7 @@ public final class GboardHeaderQuickChipRuntime {
         }
         ViewParent parent = entryAnchor.getParent();
         View entryBranch = entryAnchor;
-        while (parent instanceof View parentView && parentView != headerHolder) {
+        while (parent instanceof ViewGroup parentView && parentView != headerHolder) {
             if (parentView.getChildCount() > 1 && containsHeaderContent(parentView, entryAnchor)) {
                 break;
             }
