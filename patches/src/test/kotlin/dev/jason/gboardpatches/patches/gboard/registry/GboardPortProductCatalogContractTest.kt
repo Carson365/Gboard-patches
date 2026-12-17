@@ -187,7 +187,7 @@ class GboardPortProductCatalogContractTest {
                 }
         }.toSet()
 
-        assertEquals(245, authoritativeKeys.size)
+        assertEquals(256, authoritativeKeys.size)
         assertEquals(authoritativeKeys, requiredKeys)
         assertEquals(
             authoritativeKinds,
@@ -667,6 +667,7 @@ class GboardPortProductCatalogContractTest {
             "advanced_voice_typing" to "version-sensitive",
             "ai_writing_tools" to "version-sensitive",
             "backup_restore" to "version-sensitive",
+            "always_autocorrect" to "version-sensitive",
             "change_emoji_size" to "version-sensitive",
             "clipboard_custom_character_limit" to "version-sensitive",
             "clipboard_enhancements" to "version-sensitive",

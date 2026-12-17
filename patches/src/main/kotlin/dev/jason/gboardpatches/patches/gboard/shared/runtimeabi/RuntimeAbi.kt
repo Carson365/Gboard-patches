@@ -180,6 +180,15 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     ZHUYIN_TRADITIONAL_SIMPLIFIED_TOGGLE_RUNTIME_MAYBE_TOGGLE("Ldev/jason/gboardpatches/extension/zhuyintoggle/GboardZhuyinTraditionalSimplifiedToggleRuntime;->maybeToggle(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z"),
     ZHUYIN_TRADITIONAL_SIMPLIFIED_TOGGLE_RUNTIME_PATCH_INCOMING_SOFT_KEY_METADATA("Ldev/jason/gboardpatches/extension/zhuyintoggle/GboardZhuyinTraditionalSimplifiedToggleRuntime;->patchIncomingSoftKeyMetadata(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     ZHUYIN_TRADITIONAL_SIMPLIFIED_TOGGLE_RUNTIME_PATCH_POPUP_ACTION("Ldev/jason/gboardpatches/extension/zhuyintoggle/GboardZhuyinTraditionalSimplifiedToggleRuntime;->patchPopupAction(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+    ALWAYS_AUTOCORRECT_RUNTIME_ON_CREATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->onCreate(Ljava/lang/Object;)V"),
+    ALWAYS_AUTOCORRECT_RUNTIME_ON_INPUT_VIEW_STARTED("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->onInputViewStarted(Ljava/lang/Object;Ljava/lang/Object;)V"),
+    ALWAYS_AUTOCORRECT_RUNTIME_BEGIN_EVAL("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->beginEval(Ljava/lang/Object;)V"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_AUTO_CORRECT("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldAutoCorrect(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_LEARN("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldAutoCorrectLearning(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_SHOW_SUGGESTIONS("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldShowSuggestions(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_POST_CORRECTION("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldActivatePostCorrection(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_TYPE_NULL_GATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyBypassTypeNullGate(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyBypassNumericDateTimeGate(Z)Z"),
 }
 
 internal data class RuntimeAbi(

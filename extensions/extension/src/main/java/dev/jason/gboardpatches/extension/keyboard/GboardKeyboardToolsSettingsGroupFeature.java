@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.List;
 
 import dev.jason.gboardpatches.extension.R;
+import dev.jason.gboardpatches.extension.alwaysautocorrect.GboardAlwaysAutocorrectSettingsFeature;
 import dev.jason.gboardpatches.extension.editingaccesspoints.GboardEditingAccessPointsSettingsFeature;
 import dev.jason.gboardpatches.extension.calculator.GboardCalculatorSettingsFeature;
 import dev.jason.gboardpatches.extension.cursortrackpad.GboardCursorTrackpadSettingsFeature;
@@ -54,7 +55,8 @@ public final class GboardKeyboardToolsSettingsGroupFeature
                         new GboardSwipeDismissSettingsFeature(context),
                         new GboardHideCollapseChevronSettingsFeature(context),
                         new GboardKeypressHapticsSettingsFeature(context),
-                        new GboardShiftDeleteSettingsFeature(context)));
+                        new GboardShiftDeleteSettingsFeature(context),
+                        new GboardAlwaysAutocorrectSettingsFeature(context)));
     }
 
     @Override
