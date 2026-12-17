@@ -29,14 +29,16 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.lang.ref.WeakReference;
+import java.util.WeakHashMap;
 
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarRuntime.HeaderMetrics;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarRuntime.HeaderMountTarget;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarRuntime.ToolbarButton;
 
 /**
- * Renders and positions an optional floating Quick Chip button directly beside Gboard's left
- * 'Tools' ({@code .entry}) button inside the IME window overlay without shifting toolbar layout.
+ * Renders and positions an optional Quick Chip button directly beside Gboard's left
+ * 'Tools' ({@code .entry}) button inside the IME window overlay while reserving
+ * non-overlapping horizontal space on the adjacent toolbar/candidates container.
  */
 public final class GboardHeaderQuickChipRuntime {
     static final String QUICK_CHIP_TAG = "gboard-header-quick-chip";
@@ -47,6 +49,8 @@ public final class GboardHeaderQuickChipRuntime {
 
     private static final Object LOCK = new Object();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final WeakHashMap<View, PaddingReservation> HEADER_RESERVATIONS =
+            new WeakHashMap<>();
 
     private static volatile QuickChipHost quickChipHost;
     private static long sessionGeneration = 0L;
@@ -54,10 +58,29 @@ public final class GboardHeaderQuickChipRuntime {
     private static WeakReference<EditorInfo> activeEditor = new WeakReference<>(null);
     private static WeakReference<View> activeChip = new WeakReference<>(null);
     private static WeakReference<View> observedAnchorRoot = new WeakReference<>(null);
+    private static WeakReference<View> activeReservedContainer = new WeakReference<>(null);
     private static ViewTreeObserver.OnPreDrawListener activePreDrawListener;
     private static View.OnLayoutChangeListener activeLayoutListener;
     private static Runnable pendingAttachRunnable;
     private static String activeTokenSignature = "";
+
+    private static final class PaddingReservation {
+        int stockLeft;
+        int stockTop;
+        int stockRight;
+        int stockBottom;
+        int lastAppliedLeft;
+        int lastAppliedRight;
+
+        PaddingReservation(int left, int top, int right, int bottom) {
+            this.stockLeft = left;
+            this.stockTop = top;
+            this.stockRight = right;
+            this.stockBottom = bottom;
+            this.lastAppliedLeft = left;
+            this.lastAppliedRight = right;
+        }
+    }
 
     private GboardHeaderQuickChipRuntime() {
     }
@@ -351,6 +374,7 @@ public final class GboardHeaderQuickChipRuntime {
             View chip,
             boolean showWhileTyping) {
         if (chip == null || headerHolder == null || overlayHost == null) {
+            restoreHeaderSpaceReservation();
             return;
         }
         View entryAnchor = findVisibleToolsEntryAnchor(headerHolder);
@@ -358,10 +382,12 @@ public final class GboardHeaderQuickChipRuntime {
                 || !isEffectivelyVisibleWithin(entryAnchor, overlayHost)
                 || (overlayHost.isAttachedToWindow() && !entryAnchor.isShown())) {
             chip.setVisibility(View.GONE);
+            restoreHeaderSpaceReservation();
             return;
         }
         if (!showWhileTyping && isTypingSuggestionsActive(headerHolder)) {
             chip.setVisibility(View.GONE);
+            restoreHeaderSpaceReservation();
             return;
         }
 
@@ -380,6 +406,7 @@ public final class GboardHeaderQuickChipRuntime {
                 : (entryAnchor.getLayoutParams() != null ? entryAnchor.getLayoutParams().height : 0);
         if (anchorWidth <= 0 || anchorHeight <= 0) {
             chip.setVisibility(View.GONE);
+            restoreHeaderSpaceReservation();
             return;
         }
 
@@ -403,9 +430,184 @@ public final class GboardHeaderQuickChipRuntime {
             targetY = Math.max(0f, Math.min(targetY, hostHeight - chipSize));
         }
 
+        applyHeaderSpaceReservation(
+                overlayHost, headerHolder, entryAnchor, targetX, chipSize, gapPx, isRtl);
+
         chip.setTranslationX(targetX);
         chip.setTranslationY(targetY);
         chip.setVisibility(View.VISIBLE);
+    }
+
+    private static void applyHeaderSpaceReservation(
+            ViewGroup overlayHost,
+            View headerHolder,
+            View entryAnchor,
+            float chipX,
+            int chipSize,
+            int gapPx,
+            boolean isRtl) {
+        View container = resolveHeaderContentContainer(headerHolder, entryAnchor);
+        View prevContainer = activeReservedContainer.get();
+        if (prevContainer != null && prevContainer != container) {
+            restoreReservationForView(prevContainer);
+        }
+        if (container == null) {
+            activeReservedContainer.clear();
+            return;
+        }
+        activeReservedContainer = new WeakReference<>(container);
+
+        PaddingReservation reservation = HEADER_RESERVATIONS.get(container);
+        int curLeft = container.getPaddingLeft();
+        int curTop = container.getPaddingTop();
+        int curRight = container.getPaddingRight();
+        int curBottom = container.getPaddingBottom();
+        if (reservation == null) {
+            reservation = new PaddingReservation(curLeft, curTop, curRight, curBottom);
+            HEADER_RESERVATIONS.put(container, reservation);
+        } else {
+            if (curLeft != reservation.lastAppliedLeft) {
+                reservation.stockLeft = curLeft;
+            }
+            if (curRight != reservation.lastAppliedRight) {
+                reservation.stockRight = curRight;
+            }
+            reservation.stockTop = curTop;
+            reservation.stockBottom = curBottom;
+        }
+
+        int extraLeft = 0;
+        int extraRight = 0;
+        float[] containerOrigin = computeRelativeOrigin(overlayHost, container);
+        int containerWidth = container.getWidth() > 0
+                ? container.getWidth()
+                : (container.getLayoutParams() != null ? container.getLayoutParams().width : 0);
+        if (containerWidth > 0) {
+            if (isRtl) {
+                float requiredRight = chipX - gapPx;
+                float stockContentRight = containerOrigin[0] + containerWidth - reservation.stockRight;
+                extraRight = Math.max(0, Math.round(stockContentRight - requiredRight));
+            } else {
+                float requiredLeft = chipX + chipSize + gapPx;
+                float stockContentLeft = containerOrigin[0] + reservation.stockLeft;
+                extraLeft = Math.max(0, Math.round(requiredLeft - stockContentLeft));
+            }
+        } else {
+            int fallbackReserve = chipSize + gapPx * 2;
+            if (isRtl) {
+                extraRight = Math.max(0, fallbackReserve - reservation.stockRight);
+            } else {
+                extraLeft = Math.max(0, fallbackReserve - reservation.stockLeft);
+            }
+        }
+
+        int targetLeft = reservation.stockLeft + extraLeft;
+        int targetRight = reservation.stockRight + extraRight;
+        if (curLeft != targetLeft || curRight != targetRight) {
+            reservation.lastAppliedLeft = targetLeft;
+            reservation.lastAppliedRight = targetRight;
+            container.setPadding(
+                    targetLeft,
+                    reservation.stockTop,
+                    targetRight,
+                    reservation.stockBottom);
+        }
+    }
+
+    private static void restoreHeaderSpaceReservation() {
+        View container = activeReservedContainer.get();
+        activeReservedContainer.clear();
+        if (container != null) {
+            restoreReservationForView(container);
+        }
+    }
+
+    private static void restoreReservationForView(View container) {
+        PaddingReservation reservation = HEADER_RESERVATIONS.remove(container);
+        if (reservation == null) {
+            return;
+        }
+        int curLeft = container.getPaddingLeft();
+        int curRight = container.getPaddingRight();
+        if (curLeft == reservation.lastAppliedLeft || curRight == reservation.lastAppliedRight) {
+            container.setPadding(
+                    reservation.stockLeft,
+                    reservation.stockTop,
+                    reservation.stockRight,
+                    reservation.stockBottom);
+        }
+    }
+
+    static View resolveHeaderContentContainer(View headerHolder, View entryAnchor) {
+        if (headerHolder == null || entryAnchor == null) {
+            return null;
+        }
+        ViewParent parent = entryAnchor.getParent();
+        View entryBranch = entryAnchor;
+        while (parent instanceof View parentView && parentView != headerHolder) {
+            if (parentView.getChildCount() > 1 && containsHeaderContent(parentView, entryAnchor)) {
+                break;
+            }
+            entryBranch = parentView;
+            parent = parentView.getParent();
+        }
+        if (!(entryBranch.getParent() instanceof ViewGroup siblingHost)) {
+            return null;
+        }
+        View fallbackGroup = null;
+        View fallbackLeaf = null;
+        for (int i = 0; i < siblingHost.getChildCount(); i++) {
+            View child = siblingHost.getChildAt(i);
+            if (child == entryBranch || child == entryAnchor
+                    || QUICK_CHIP_TAG.equals(child.getTag())) {
+                continue;
+            }
+            if (child instanceof ViewGroup) {
+                if (containsHeaderContent(child, entryAnchor)) {
+                    return child;
+                }
+                if (fallbackGroup == null && child.getVisibility() != View.GONE) {
+                    fallbackGroup = child;
+                }
+            } else if (fallbackLeaf == null
+                    && child.getVisibility() != View.GONE
+                    && child instanceof TextView) {
+                fallbackLeaf = child;
+            }
+        }
+        return fallbackGroup != null ? fallbackGroup : fallbackLeaf;
+    }
+
+    private static boolean containsHeaderContent(View root, View entryAnchor) {
+        return containsHeaderContentRecursive(root, entryAnchor, 0);
+    }
+
+    private static boolean containsHeaderContentRecursive(
+            View current, View entryAnchor, int depth) {
+        if (current == null || current == entryAnchor || depth > 10) {
+            return false;
+        }
+        String className = current.getClass().getName();
+        if (className.contains("AccessPointsBar")
+                || className.contains("CandidatesHolderView")) {
+            return true;
+        }
+        Object tag = current.getTag();
+        String tagStr = tag instanceof String s ? s : "";
+        if (tagStr.contains(".for-access-point") && !tagStr.contains(".entry")) {
+            return true;
+        }
+        if (current instanceof TextView) {
+            return true;
+        }
+        if (current instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (containsHeaderContentRecursive(group.getChildAt(i), entryAnchor, depth + 1)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static float[] computeRelativeOrigin(ViewGroup overlayHost, View target) {
@@ -786,6 +988,7 @@ public final class GboardHeaderQuickChipRuntime {
 
     static void detachNow() {
         detachLayoutObservers();
+        restoreHeaderSpaceReservation();
         View chip;
         synchronized (LOCK) {
             chip = activeChip.get();
@@ -822,6 +1025,7 @@ public final class GboardHeaderQuickChipRuntime {
     public static void resetForTests() {
         cancelPendingCallbacks();
         detachNow();
+        HEADER_RESERVATIONS.clear();
         synchronized (LOCK) {
             sessionGeneration = 0L;
             activeService.clear();

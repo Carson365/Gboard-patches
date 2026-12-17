@@ -10,10 +10,15 @@
     "always_autocorrect_ime_create": "method",
     "always_autocorrect_input_start": "method",
     "always_autocorrect_is_datetime": "method",
+    "always_autocorrect_is_email": "method",
     "always_autocorrect_is_number": "method",
+    "always_autocorrect_is_password_variation": "method",
     "always_autocorrect_is_phone": "method",
+    "always_autocorrect_is_search_field": "method",
+    "always_autocorrect_is_search_ime_action": "method",
     "always_autocorrect_is_type_null": "method",
     "always_autocorrect_latin_autocorrect": "method",
+    "always_autocorrect_latin_decoder_params": "method",
     "always_autocorrect_post_correction": "method",
     "always_autocorrect_should_autocorrect": "method",
     "always_autocorrect_should_learn": "method",
@@ -526,10 +531,15 @@
             "always_autocorrect_ime_create",
             "always_autocorrect_input_start",
             "always_autocorrect_is_datetime",
+            "always_autocorrect_is_email",
             "always_autocorrect_is_number",
+            "always_autocorrect_is_password_variation",
             "always_autocorrect_is_phone",
+            "always_autocorrect_is_search_field",
+            "always_autocorrect_is_search_ime_action",
             "always_autocorrect_is_type_null",
             "always_autocorrect_latin_autocorrect",
+            "always_autocorrect_latin_decoder_params",
             "always_autocorrect_post_correction",
             "always_autocorrect_should_autocorrect",
             "always_autocorrect_should_learn",
@@ -544,7 +554,10 @@
             "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_SHOW_SUGGESTIONS",
             "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_POST_CORRECTION",
             "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_TYPE_NULL_GATE",
-            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE"
+            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE",
+            "ALWAYS_AUTOCORRECT_RUNTIME_FILTER_PASSWORD_VARIATION",
+            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_EMAIL_DECODER_GATE",
+            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_SEARCH_DECODER_GATE"
           ]
         }
       ]
@@ -1365,7 +1378,10 @@
             "FROSTED_GLASS_RUNTIME_FILTER_INPUT_VIEW_BOTTOM_PADDING",
             "FROSTED_GLASS_RUNTIME_ON_INPUT_WINDOW_HIDDEN",
             "FROSTED_GLASS_RUNTIME_ON_APPLY_NAV_BAR_ENTRY",
-            "FROSTED_GLASS_RUNTIME_ON_APPLY_NAV_BAR_EXIT"
+            "FROSTED_GLASS_RUNTIME_ON_APPLY_NAV_BAR_EXIT",
+            "FROSTED_GLASS_RUNTIME_DRAG_POPUP_BEGIN_SHOW",
+            "FROSTED_GLASS_RUNTIME_DRAG_POPUP_ADJUST_RECT",
+            "FROSTED_GLASS_RUNTIME_DRAG_POPUP_AFTER_LAYOUT"
           ]
         }
       ]

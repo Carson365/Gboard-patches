@@ -74,6 +74,10 @@ internal val gboardAlwaysAutocorrectBytecodePatch = bytecodePatch(
                 targets = listOf(GboardVersionBindings.alwaysAutocorrectIsTypeNull),
                 delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_TYPE_NULL_GATE,
             )
+            applyAfterIntTargetCallDelegate(
+                targets = listOf(GboardVersionBindings.alwaysAutocorrectIsPasswordVariation),
+                delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_FILTER_PASSWORD_VARIATION,
+            )
             applyAfterBooleanTargetCallDelegate(
                 targets = listOf(
                     GboardVersionBindings.alwaysAutocorrectIsNumber,
@@ -81,6 +85,26 @@ internal val gboardAlwaysAutocorrectBytecodePatch = bytecodePatch(
                     GboardVersionBindings.alwaysAutocorrectIsPhone,
                 ),
                 delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE,
+            )
+        }
+        findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectLatinDecoderParams).apply {
+            applyEntryLifecycleDelegate(
+                RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BEGIN_EVAL,
+                "p1 .. p1",
+            )
+            // The first Lobk.C call configures inline autofill eligibility; only decoder flags
+            // (following calls) should treat forced email fields as standard autocorrect text.
+            applyAfterBooleanTargetCallDelegate(
+                targets = listOf(GboardVersionBindings.alwaysAutocorrectIsEmail),
+                delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_EMAIL_DECODER_GATE,
+                skipLeadingMatches = 1,
+            )
+            applyAfterBooleanTargetCallDelegate(
+                targets = listOf(
+                    GboardVersionBindings.alwaysAutocorrectIsSearchField,
+                    GboardVersionBindings.alwaysAutocorrectIsSearchImeAction,
+                ),
+                delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_SEARCH_DECODER_GATE,
             )
         }
     }
@@ -128,6 +152,23 @@ internal fun MutableMethod.applyBooleanReturnOverrideDelegate(
 internal fun MutableMethod.applyAfterBooleanTargetCallDelegate(
     targets: List<GboardMethodTarget>,
     delegate: RuntimeCallId,
+    skipLeadingMatches: Int = 0,
+) {
+    applyAfterPrimitiveTargetCallDelegate(targets, delegate, skipLeadingMatches)
+}
+
+internal fun MutableMethod.applyAfterIntTargetCallDelegate(
+    targets: List<GboardMethodTarget>,
+    delegate: RuntimeCallId,
+    skipLeadingMatches: Int = 0,
+) {
+    applyAfterPrimitiveTargetCallDelegate(targets, delegate, skipLeadingMatches)
+}
+
+private fun MutableMethod.applyAfterPrimitiveTargetCallDelegate(
+    targets: List<GboardMethodTarget>,
+    delegate: RuntimeCallId,
+    skipLeadingMatches: Int,
 ) {
     val abi = RuntimeAbiCatalog.abi(delegate)
     val instructions = implementation?.instructions
@@ -135,13 +176,14 @@ internal fun MutableMethod.applyAfterBooleanTargetCallDelegate(
     if (instructions.any { it.isMethodReference(abi.reference) }) {
         return
     }
-    val insertionPoints = instructions.indices.filter { index ->
+    val allMatches = instructions.indices.filter { index ->
         val ref = (instructions[index] as? ReferenceInstruction)?.reference as? MethodReference
             ?: return@filter false
         targets.any { target -> target.matches(ref) }
     }
+    val insertionPoints = allMatches.drop(skipLeadingMatches)
     check(insertionPoints.isNotEmpty()) {
-        "Could not find target calls ${targets.map { it.name }} in $definingClass->$name"
+        "Could not find target calls ${targets.map { it.name }} (skip=$skipLeadingMatches, total=${allMatches.size}) in $definingClass->$name"
     }
     insertionPoints.asReversed().forEach { invokeIndex ->
         val moveResultIndex = invokeIndex + 1
