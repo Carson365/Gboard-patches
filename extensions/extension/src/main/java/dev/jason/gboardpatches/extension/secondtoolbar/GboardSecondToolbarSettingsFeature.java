@@ -240,7 +240,135 @@ public final class GboardSecondToolbarSettingsFeature
                                 GboardSettingsText.get(
                                         context,
                                         R.string.gboard_patches_second_toolbar_layout_section),
-                                layoutRows)));
+                                layoutRows),
+                        buildQuickChipSection(context, preferences, host)));
+    }
+
+    private static GboardPatchesSettingsContract.Section buildQuickChipSection(
+            Context context,
+            SharedPreferences preferences,
+            GboardPatchesSettingsContract.FeatureHost host) {
+        GboardSecondToolbarSettings.QuickChipSnapshot quickChip =
+                GboardSecondToolbarSettings.readQuickChip(preferences);
+
+        GboardPatchesSettingsContract.ToggleRow enabledRow =
+                new GboardPatchesSettingsContract.ToggleRow(
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_second_toolbar_quick_chip_enabled_title),
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_second_toolbar_quick_chip_enabled_summary),
+                        true,
+                        quickChip.enabled,
+                        checked -> {
+                            GboardSecondToolbarSettings.writeQuickChipEnabled(context, checked);
+                            GboardPatchesSettingsContract.refresh(host);
+                        });
+
+        String currentTargetLabel = resolveQuickChipCurrentLabel(context, quickChip);
+        GboardPatchesSettingsContract.SelectorRow buttonRow =
+                new GboardPatchesSettingsContract.SelectorRow(
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_second_toolbar_quick_chip_button_title),
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_second_toolbar_quick_chip_button_summary),
+                        currentTargetLabel,
+                        quickChip.enabled,
+                        () -> showQuickChipButtonPicker(context, host, quickChip));
+
+        GboardPatchesSettingsContract.ToggleRow showWhileTypingRow =
+                new GboardPatchesSettingsContract.ToggleRow(
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_second_toolbar_quick_chip_show_typing_title),
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_second_toolbar_quick_chip_show_typing_summary),
+                        quickChip.enabled,
+                        quickChip.showWhileTyping,
+                        checked -> {
+                            GboardSecondToolbarSettings.writeQuickChipShowWhileTyping(
+                                    context, checked);
+                            GboardPatchesSettingsContract.refresh(host);
+                        });
+
+        return new GboardPatchesSettingsContract.Section(
+                GboardSettingsText.get(
+                        context, R.string.gboard_patches_second_toolbar_quick_chip_section),
+                Arrays.asList(enabledRow, buttonRow, showWhileTypingRow));
+    }
+
+    private static String resolveQuickChipCurrentLabel(
+            Context context,
+            GboardSecondToolbarSettings.QuickChipSnapshot quickChip) {
+        if (!GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM.equals(quickChip.mode)) {
+            return GboardSettingsText.get(
+                    context, R.string.gboard_patches_second_toolbar_quick_chip_same_as_primary);
+        }
+        String token = quickChip.customToken;
+        if (token.isEmpty()) {
+            return GboardSettingsText.get(
+                    context, R.string.gboard_patches_second_toolbar_quick_chip_none);
+        }
+        for (GboardSecondToolbarConfig.CatalogEntry entry : quickChip.catalog) {
+            if (entry != null && token.equals(entry.token)) {
+                return GboardSecondToolbarEditorDialog.resolveLabel(context, null, entry, token);
+            }
+        }
+        return GboardSecondToolbarEditorDialog.resolveLabel(context, null, null, token);
+    }
+
+    private static void showQuickChipButtonPicker(
+            Context context,
+            GboardPatchesSettingsContract.FeatureHost host,
+            GboardSecondToolbarSettings.QuickChipSnapshot quickChip) {
+        final String primarySentinel = "__PRIMARY_FIRST__";
+        java.util.ArrayList<String> labels = new java.util.ArrayList<String>();
+        java.util.ArrayList<String> values = new java.util.ArrayList<String>();
+
+        labels.add(GboardSettingsText.get(
+                context, R.string.gboard_patches_second_toolbar_quick_chip_same_as_primary));
+        values.add(primarySentinel);
+
+        java.util.LinkedHashSet<String> seenTokens = new java.util.LinkedHashSet<String>();
+        for (GboardSecondToolbarConfig.CatalogEntry entry : quickChip.catalog) {
+            if (entry == null || entry.token.isEmpty()
+                    || "access_points_menu".equals(entry.token)
+                    || !seenTokens.add(entry.token)) {
+                continue;
+            }
+            labels.add(GboardSecondToolbarEditorDialog.resolveLabel(
+                    context, null, entry, entry.token));
+            values.add(entry.token);
+        }
+        if (!quickChip.customToken.isEmpty() && !seenTokens.contains(quickChip.customToken)) {
+            labels.add(GboardSecondToolbarEditorDialog.resolveLabel(
+                    context, null, null, quickChip.customToken));
+            values.add(quickChip.customToken);
+        }
+
+        String currentValue = GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM.equals(quickChip.mode)
+                && !quickChip.customToken.isEmpty()
+                ? quickChip.customToken
+                : primarySentinel;
+
+        GboardPatchesSettingsContract.showChoiceDialog(
+                host,
+                GboardSettingsText.get(
+                        context, R.string.gboard_patches_second_toolbar_quick_chip_button_title),
+                labels.toArray(new String[0]),
+                values.toArray(new String[0]),
+                currentValue,
+                null,
+                null,
+                selected -> {
+                    if (primarySentinel.equals(selected)) {
+                        GboardSecondToolbarSettings.writeQuickChipMode(
+                                context, GboardSecondToolbarConfig.QUICK_CHIP_MODE_PRIMARY_FIRST);
+                    } else if (selected != null && !selected.isEmpty()) {
+                        GboardSecondToolbarSettings.writeQuickChipMode(
+                                context, GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM);
+                        GboardSecondToolbarSettings.writeQuickChipToken(context, selected);
+                    }
+                    GboardPatchesSettingsContract.refresh(host);
+                });
     }
 
     private static GboardPatchesSettingsContract.IntValueFormatter scaleFormatter(

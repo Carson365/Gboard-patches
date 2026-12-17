@@ -25,6 +25,23 @@ public final class GboardSecondToolbarConfig {
             "pref_second_toolbar_row_height_percent";
     public static final String PREF_KEY_TOKENS_JSON = "pref_second_toolbar_tokens_json";
     public static final String PREF_KEY_CATALOG_JSON = "pref_second_toolbar_catalog_json";
+    public static final String PREF_KEY_QUICK_CHIP_ENABLED =
+            "pref_second_toolbar_quick_chip_enabled";
+    public static final String PREF_KEY_QUICK_CHIP_MODE =
+            "pref_second_toolbar_quick_chip_mode";
+    public static final String PREF_KEY_QUICK_CHIP_TOKEN =
+            "pref_second_toolbar_quick_chip_token";
+    public static final String PREF_KEY_QUICK_CHIP_SHOW_WHILE_TYPING =
+            "pref_second_toolbar_quick_chip_show_while_typing";
+    public static final String PREF_KEY_QUICK_CHIP_CACHED_PRIMARY_TOKEN =
+            "pref_second_toolbar_quick_chip_cached_primary_token";
+
+    public static final boolean DEFAULT_QUICK_CHIP_ENABLED = false;
+    public static final boolean DEFAULT_QUICK_CHIP_SHOW_WHILE_TYPING = true;
+    public static final String QUICK_CHIP_MODE_PRIMARY_FIRST = "primary_first";
+    public static final String QUICK_CHIP_MODE_CUSTOM = "custom";
+    public static final String DEFAULT_QUICK_CHIP_MODE = QUICK_CHIP_MODE_PRIMARY_FIRST;
+    public static final String DEFAULT_QUICK_CHIP_TOKEN = "";
 
     public static final String POSITION_ABOVE = "above";
     public static final String POSITION_BELOW = "below";
