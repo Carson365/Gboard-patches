@@ -8,11 +8,14 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
+import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import java.io.BufferedInputStream;
 import java.io.Closeable;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -20,6 +23,8 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -701,6 +706,166 @@ public final class U32ClipE2eeTest {
         assertEquals("", WebClipboardPreferences.getHubE2eeKey(prefs));
     }
 
+    @Test
+    public void chipSyncTextDeliversNativeChipAndHistoryWithoutChangingPrimaryClipboard()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        SharedPreferences prefs = configureHub(app, "http://127.0.0.1:9", VECTOR_ROOT_KEY);
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
+
+        GboardWebClipboardEditSyncTest.InMemoryClipProvider provider =
+                Robolectric.buildContentProvider(
+                        GboardWebClipboardEditSyncTest.InMemoryClipProvider.class)
+                        .create(app.getPackageName() + ".clipboard_content")
+                        .get();
+        provider.putRow(50L, "already-in-history", 0, 100L);
+
+        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
+        cm.setPrimaryClip(ClipData.newPlainText("existing", "existing-system-clip"));
+
+        List<String> dispatchedTexts = new ArrayList<>();
+        List<Uri> dispatchedUris = new ArrayList<>();
+        List<Long> dispatchedTs = new ArrayList<>();
+        GboardNativePasteChipBridge.setChipSinkForTests((text, imageUri, mimeType, tsMs) -> {
+            dispatchedTexts.add(text);
+            dispatchedUris.add(imageUri);
+            dispatchedTs.add(tsMs);
+        });
+
+        // Explicit chip_sync must bypass ownSource suppression so re-syncing own clips works.
+        JSONObject ownSourceChipSync = new JSONObject()
+                .put("ts_ms", 1200L)
+                .put("sync_ts_ms", 3333L)
+                .put("client_id", "cid-chip-own")
+                .put("kfp", crypto.getKfp())
+                .put("kind", "text")
+                .put("sender_tag", crypto.senderTag("Pixel-Test"))
+                .put("ct", crypto.encryptClipPayload(
+                        "cid-chip-own", "text", "synced chip text", "", "Pixel-Test", "", "", "", "", 0));
+
+        assertTrue(U32HubSyncClient.handleChipSyncEvent(
+                app, "Pixel-Test", prefs, ownSourceChipSync, "http://127.0.0.1:9", "tok"));
+
+        // Second sync for already-present row bumps existing row instead of duplicating it.
+        JSONObject existingBumpSync = new JSONObject()
+                .put("ts_ms", 100L)
+                .put("sync_ts_ms", 4444L)
+                .put("client_id", "cid-chip-existing")
+                .put("kfp", crypto.getKfp())
+                .put("kind", "text")
+                .put("sender_tag", crypto.senderTag("Windows-PC"))
+                .put("ct", crypto.encryptClipPayload(
+                        "cid-chip-existing", "text", "already-in-history", "", "Windows-PC", "", "", "", "", 0));
+        assertTrue(U32HubSyncClient.handleChipSyncEvent(
+                app, "Pixel-Test", prefs, existingBumpSync, "http://127.0.0.1:9", "tok"));
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        assertEquals(Arrays.asList("synced chip text", "already-in-history"), dispatchedTexts);
+        assertEquals(Arrays.asList((Uri) null, (Uri) null), dispatchedUris);
+        assertEquals(Arrays.asList(3333L, 4444L), dispatchedTs);
+        assertEquals(2, provider.rows.size());
+        assertEquals("already-in-history", provider.rows.get(50L));
+        assertTrue(provider.rows.containsValue("synced chip text"));
+        assertNotNull(cm.getPrimaryClip());
+        assertEquals("existing-system-clip", cm.getPrimaryClip().getItemAt(0).getText().toString());
+    }
+
+    @Test
+    public void chipSyncEncryptedImageViaSseDownloadsDecryptsAndDispatchesNativeChipWithoutClipboard()
+            throws Exception {
+        Context app = RuntimeEnvironment.getApplication();
+        GboardWebClipboardEditSyncTest.InMemoryClipProvider provider =
+                Robolectric.buildContentProvider(
+                        GboardWebClipboardEditSyncTest.InMemoryClipProvider.class)
+                        .create(app.getPackageName() + ".clipboard_content")
+                        .get();
+
+        ClipboardManager cm = app.getSystemService(ClipboardManager.class);
+        cm.setPrimaryClip(ClipData.newPlainText("existing", "keep-system-clipboard"));
+
+        U32ClipCrypto crypto = U32ClipCrypto.fromRoomKey(VECTOR_ROOT_KEY);
+        byte[] png = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4};
+        String cid = "cid-img-chip";
+        String mediaId = "chip-img-1.enc";
+        U32ClipCrypto.EncryptedMediaBlob encMedia = crypto.encryptMediaBlob(cid, mediaId, png);
+        JSONObject imgEvent = new JSONObject()
+                .put("id", 77)
+                .put("ts_ms", 2000L)
+                .put("sync_ts_ms", 5555L)
+                .put("client_id", cid)
+                .put("kfp", crypto.getKfp())
+                .put("kind", "image")
+                .put("media_file", mediaId)
+                .put("image_url", "/clip/media/" + mediaId)
+                .put("sender_tag", crypto.senderTag("Windows-PC"))
+                .put("ct", crypto.encryptClipPayload(
+                        cid,
+                        "image",
+                        "",
+                        "snap.png",
+                        "Windows-PC",
+                        "image/png",
+                        mediaId,
+                        encMedia.mediaKeyB64,
+                        encMedia.mediaIvB64,
+                        png.length));
+
+        CountDownLatch chipLatch = new CountDownLatch(1);
+        List<String> dispatchedTexts = new CopyOnWriteArrayList<>();
+        List<Uri> dispatchedUris = new CopyOnWriteArrayList<>();
+        List<String> dispatchedMimes = new CopyOnWriteArrayList<>();
+        List<Long> dispatchedTs = new CopyOnWriteArrayList<>();
+        GboardNativePasteChipBridge.setChipSinkForTests((text, imageUri, mimeType, tsMs) -> {
+            dispatchedTexts.add(text);
+            dispatchedUris.add(imageUri);
+            dispatchedMimes.add(mimeType);
+            dispatchedTs.add(tsMs);
+            chipLatch.countDown();
+        });
+
+        List<String> mediaAuthHeaders = new CopyOnWriteArrayList<>();
+        server = new BinaryTestHttpServer();
+        server.route("/clip/media/" + mediaId, (req, out) -> {
+            mediaAuthHeaders.add(req.headers.get("authorization"));
+            sendBytes(out, 200, "application/octet-stream", encMedia.cipherAndTag);
+        });
+        server.route("/clip/api/events", (req, out) -> {
+            String sse = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: text/event-stream\r\n"
+                    + "Connection: close\r\n\r\n"
+                    + "id: 2000\n"
+                    + "event: ready\n"
+                    + "data: {\"server_ts_ms\":2500,\"replay_count\":0}\n\n"
+                    + "id: 5555\n"
+                    + "event: chip_sync\n"
+                    + "data: " + imgEvent.toString() + "\n\n";
+            out.write(sse.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        });
+        server.start();
+
+        configureHub(app, "http://127.0.0.1:" + server.port(), VECTOR_ROOT_KEY);
+        U32HubSyncClient.startSseIfEnabled(app);
+        assertTrue(chipLatch.await(5, TimeUnit.SECONDS));
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+
+        assertEquals(Arrays.asList("Bearer clip_test_token"), mediaAuthHeaders);
+        assertEquals(1, dispatchedUris.size());
+        assertNull(dispatchedTexts.get(0));
+        Uri chipUri = dispatchedUris.get(0);
+        assertNotNull(chipUri);
+        assertTrue(chipUri.toString().contains("/clipboard_image/" + ClipboardSyncService.INCOMING_IMAGE_PREFIX));
+        assertEquals("image/png", dispatchedMimes.get(0));
+        assertEquals(5555L, dispatchedTs.get(0).longValue());
+
+        File savedFile = new File(new File(app.getFilesDir(), "clipboard_image"), chipUri.getLastPathSegment());
+        assertTrue(savedFile.isFile());
+        assertArrayEquals(png, Files.readAllBytes(savedFile.toPath()));
+        assertEquals(1, provider.rows.size());
+        assertEquals("keep-system-clipboard", cm.getPrimaryClip().getItemAt(0).getText().toString());
+        Files.deleteIfExists(savedFile.toPath());
+    }
+
     private static SharedPreferences configureHub(Context app, String hubUrl, String e2eeKey) {
         SharedPreferences prefs = WebClipboardPreferences.preferences(app);
         WebClipboardPreferences.setHubUrl(prefs, hubUrl);
@@ -722,9 +887,13 @@ public final class U32ClipE2eeTest {
     }
 
     private static void sendJson(OutputStream out, int code, String body) throws IOException {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        sendBytes(out, code, "application/json", body.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void sendBytes(OutputStream out, int code, String contentType, byte[] bytes)
+            throws IOException {
         String headers = "HTTP/1.1 " + code + " OK\r\n"
-                + "Content-Type: application/json\r\n"
+                + "Content-Type: " + contentType + "\r\n"
                 + "Content-Length: " + bytes.length + "\r\n"
                 + "Connection: close\r\n\r\n";
         out.write(headers.getBytes(StandardCharsets.US_ASCII));

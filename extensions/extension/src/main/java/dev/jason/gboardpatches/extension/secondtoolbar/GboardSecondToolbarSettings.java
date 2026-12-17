@@ -435,6 +435,164 @@ public final class GboardSecondToolbarSettings {
         }
     }
 
+    public static QuickChipSnapshot readQuickChip(SharedPreferences preferences) {
+        boolean enabled = readBooleanDirect(
+                preferences,
+                GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_ENABLED,
+                GboardSecondToolbarConfig.DEFAULT_QUICK_CHIP_ENABLED);
+        String rawMode = readStringDirect(
+                preferences,
+                GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_MODE,
+                GboardSecondToolbarConfig.DEFAULT_QUICK_CHIP_MODE);
+        String mode = GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM.equals(rawMode)
+                ? GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM
+                : GboardSecondToolbarConfig.QUICK_CHIP_MODE_PRIMARY_FIRST;
+        String customToken = normalizeToken(readStringDirect(
+                preferences,
+                GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_TOKEN,
+                GboardSecondToolbarConfig.DEFAULT_QUICK_CHIP_TOKEN));
+        boolean showWhileTyping = readBooleanDirect(
+                preferences,
+                GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_SHOW_WHILE_TYPING,
+                GboardSecondToolbarConfig.DEFAULT_QUICK_CHIP_SHOW_WHILE_TYPING);
+        String cachedPrimaryToken = normalizeToken(readStringDirect(
+                preferences,
+                GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_CACHED_PRIMARY_TOKEN,
+                ""));
+        String catalogJson = readStringDirect(
+                preferences,
+                GboardSecondToolbarConfig.PREF_KEY_CATALOG_JSON,
+                "");
+        List<CatalogEntry> catalog = GboardSecondToolbarConfig.parseCatalogJson(catalogJson);
+        return new QuickChipSnapshot(
+                enabled, mode, customToken, showWhileTyping, cachedPrimaryToken, catalog);
+    }
+
+    public static boolean writeQuickChipEnabled(Context context, boolean enabled) {
+        return writeBoolean(context, GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_ENABLED, enabled);
+    }
+
+    public static boolean writeQuickChipShowWhileTyping(Context context, boolean show) {
+        return writeBoolean(
+                context, GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_SHOW_WHILE_TYPING, show);
+    }
+
+    public static boolean writeQuickChipMode(Context context, String mode) {
+        String normalized = GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM.equals(mode)
+                ? GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM
+                : GboardSecondToolbarConfig.QUICK_CHIP_MODE_PRIMARY_FIRST;
+        return writeString(context, GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_MODE, normalized);
+    }
+
+    public static boolean writeQuickChipToken(Context context, String token) {
+        return writeString(
+                context,
+                GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_TOKEN,
+                normalizeToken(token));
+    }
+
+    public static void cachePrimaryFirstToken(Context context, String token) {
+        if (context == null) {
+            return;
+        }
+        String normalized = normalizeToken(token);
+        if (normalized.isEmpty()) {
+            return;
+        }
+        try {
+            SharedPreferences prefs = GboardPatchesSettings.preferencesOrNull(context);
+            if (prefs == null) {
+                return;
+            }
+            if (normalized.equals(readStringDirect(
+                    prefs, GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_CACHED_PRIMARY_TOKEN, ""))) {
+                return;
+            }
+            prefs.edit()
+                    .putString(
+                            GboardSecondToolbarConfig.PREF_KEY_QUICK_CHIP_CACHED_PRIMARY_TOKEN,
+                            normalized)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean writeBoolean(Context context, String key, boolean value) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            SharedPreferences prefs = GboardPatchesSettings.preferencesOrNull(context);
+            if (prefs == null) {
+                return false;
+            }
+            return prefs.edit().putBoolean(key, value).commit();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean writeString(Context context, String key, String value) {
+        if (context == null) {
+            return false;
+        }
+        try {
+            SharedPreferences prefs = GboardPatchesSettings.preferencesOrNull(context);
+            if (prefs == null) {
+                return false;
+            }
+            return prefs.edit().putString(key, value == null ? "" : value).commit();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String normalizeToken(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String trimmed = raw.trim();
+        if ("text_editing".equals(trimmed)) {
+            return "textediting";
+        }
+        return trimmed;
+    }
+
+    public static final class QuickChipSnapshot {
+        public final boolean enabled;
+        public final String mode;
+        public final String customToken;
+        public final boolean showWhileTyping;
+        public final String cachedPrimaryToken;
+        public final List<CatalogEntry> catalog;
+
+        QuickChipSnapshot(
+                boolean enabled,
+                String mode,
+                String customToken,
+                boolean showWhileTyping,
+                String cachedPrimaryToken,
+                List<CatalogEntry> catalog) {
+            this.enabled = enabled;
+            this.mode = mode;
+            this.customToken = customToken;
+            this.showWhileTyping = showWhileTyping;
+            this.cachedPrimaryToken = cachedPrimaryToken;
+            this.catalog = catalog;
+        }
+
+        public String effectiveToken(String livePrimaryToken) {
+            if (GboardSecondToolbarConfig.QUICK_CHIP_MODE_CUSTOM.equals(mode)) {
+                return customToken;
+            }
+            String live = normalizeToken(livePrimaryToken);
+            if (!live.isEmpty()) {
+                return live;
+            }
+            return cachedPrimaryToken;
+        }
+    }
+
     private static boolean readBooleanDirect(
             SharedPreferences preferences,
             String key,

@@ -95,6 +95,8 @@ public final class GboardPatchesFeatureAvailability {
             "dev.jason.gboardpatches.feature.hide_collapse_chevron";
     public static final String FEATURE_HIDE_LONG_PRESS_ACCENTS =
             "dev.jason.gboardpatches.feature.hide_long_press_accents";
+    public static final String FEATURE_ALWAYS_AUTOCORRECT =
+            "dev.jason.gboardpatches.feature.always_autocorrect";
 
     public static final String FEATURE_LANGUAGE_MODELS = "dev.jason.gboardpatches.feature.language_models";
 

@@ -16,6 +16,8 @@ import dev.jason.gboardpatches.patches.gboard.features.accesspointcount.gboardAc
 import dev.jason.gboardpatches.patches.gboard.features.accesspointsmenu.gboardAccessPointsMenuFeatureMarkerPatch
 import dev.jason.gboardpatches.patches.gboard.features.accesspointsmenu.gboardAccessPointsMenuFlagValuePatch
 import dev.jason.gboardpatches.patches.gboard.features.advancedvoice.gboardAdvancedVoiceFeatureMarkerPatch
+import dev.jason.gboardpatches.patches.gboard.features.alwaysautocorrect.gboardAlwaysAutocorrectBytecodePatch
+import dev.jason.gboardpatches.patches.gboard.features.alwaysautocorrect.gboardAlwaysAutocorrectFeatureMarkerPatch
 import dev.jason.gboardpatches.patches.gboard.features.bluetoothmicrophone.gboardBluetoothMicrophoneFeatureMarkerPatch
 import dev.jason.gboardpatches.patches.gboard.features.bluetoothmicrophone.gboardBluetoothMicrophoneFlagValuePatch
 import dev.jason.gboardpatches.patches.gboard.features.backuprestore.gboardBackupRestoreFeatureMarkerPatch
@@ -356,6 +358,23 @@ val gboardShiftDeletePatch = gboardPublicResourcePatch(
         gboardPatchesSettingsPatch,
         gboardShiftDeleteFeatureMarkerPatch,
         gboardShiftDeleteBytecodePatch,
+    )
+}
+
+@Suppress("unused")
+val gboardAlwaysAutocorrectPatch = gboardPublicResourcePatch(
+    featureId = "always_autocorrect",
+    name = "Always Autocorrect",
+    description = "強制在應用程式關閉建議列、搜尋列、網頁輸入框或特定受限欄位上啟用自動更正（可依情境微調）。\n" +
+        "Force autocorrect and suggestions regardless of app or field opt-out flags, with granular toggles per input scenario.",
+    default = true,
+) {
+    compatibleWith(COMPATIBILITY_GBOARD)
+
+    dependsOn(
+        gboardPatchesSettingsPatch,
+        gboardAlwaysAutocorrectFeatureMarkerPatch,
+        gboardAlwaysAutocorrectBytecodePatch,
     )
 }
 
@@ -992,6 +1011,7 @@ object GboardPublishedPatchCatalog {
         gboardSimpleCalculatorPatch,
         gboardSwipeDismissPatch,
         gboardShiftDeletePatch,
+        gboardAlwaysAutocorrectPatch,
         gboardAdvancedVoiceTypingPatch,
         gboardBluetoothMicrophonePatch,
         gboardEmojiSizePatch,

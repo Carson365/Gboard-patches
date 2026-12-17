@@ -46,6 +46,7 @@ public final class GboardSecondToolbarTest {
     @After
     public void tearDown() {
         GboardSecondToolbarRuntime.resetForTests();
+        GboardHeaderQuickChipRuntime.resetForTests();
     }
 
     @Test
@@ -54,12 +55,20 @@ public final class GboardSecondToolbarTest {
         assertTrue(GboardSecondToolbarConfig.DEFAULT_TOOLBAR_TOGGLE_ENABLED);
         assertEquals(GboardSecondToolbarConfig.POSITION_ABOVE,
                 GboardSecondToolbarConfig.DEFAULT_POSITION);
+        assertFalse(GboardSecondToolbarConfig.DEFAULT_QUICK_CHIP_ENABLED);
+        assertTrue(GboardSecondToolbarConfig.DEFAULT_QUICK_CHIP_SHOW_WHILE_TYPING);
 
         GboardSecondToolbarSettings.Snapshot nullSnapshot = GboardSecondToolbarSettings.read(null);
         assertFalse(nullSnapshot.enabled);
         assertTrue(nullSnapshot.toolbarToggleEnabled);
         assertTrue(nullSnapshot.positionAbove);
         assertEquals(GboardSecondToolbarConfig.POSITION_ABOVE, nullSnapshot.position);
+
+        GboardSecondToolbarSettings.QuickChipSnapshot nullQuickChip =
+                GboardSecondToolbarSettings.readQuickChip(null);
+        assertFalse(nullQuickChip.enabled);
+        assertTrue(nullQuickChip.showWhileTyping);
+        assertEquals(GboardSecondToolbarConfig.QUICK_CHIP_MODE_PRIMARY_FIRST, nullQuickChip.mode);
 
         TestImeService service = Robolectric.buildService(TestImeService.class).create().get();
         GboardSecondToolbarSettingsFeature feature = new GboardSecondToolbarSettingsFeature(service);
@@ -77,7 +86,7 @@ public final class GboardSecondToolbarTest {
                 });
         List<dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.Section> sections =
                 screen.getSections();
-        assertEquals(2, sections.size());
+        assertEquals(3, sections.size());
         List<dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.Row> generalRows =
                 sections.get(0).getItems();
         assertEquals(3, generalRows.size());
@@ -91,6 +100,13 @@ public final class GboardSecondToolbarTest {
         assertTrue(layoutRows.get(1) instanceof dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.SelectorRow);
         assertTrue(layoutRows.get(2) instanceof dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.SliderRow);
         assertTrue(layoutRows.get(3) instanceof dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.SliderRow);
+
+        List<dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.Row> quickChipRows =
+                sections.get(2).getItems();
+        assertEquals(3, quickChipRows.size());
+        assertTrue(quickChipRows.get(0) instanceof dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.ToggleRow);
+        assertTrue(quickChipRows.get(1) instanceof dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.SelectorRow);
+        assertTrue(quickChipRows.get(2) instanceof dev.jason.gboardpatches.extension.settings.GboardPatchesSettingsContract.ToggleRow);
     }
 
     @Test
@@ -853,6 +869,93 @@ public final class GboardSecondToolbarTest {
             assertTrue("Expected custom-rendered BitmapDrawable for " + token,
                     icon instanceof BitmapDrawable);
         }
+    }
+
+    @Test
+    public void primaryToolbarResolverSkipsMenuAndToggleAndResolvesFirstTool() {
+        Object fakeController = new Object() {
+            final Holder dummy = Holder.a;
+
+            @SuppressWarnings("unused")
+            public List<String> e(Holder holder) {
+                return List.of(
+                        "access_points_menu",
+                        GboardSecondToolbarConfig.TOOLBAR_TOGGLE_TOKEN,
+                        "clipboard",
+                        "translate");
+            }
+        };
+        assertEquals("clipboard",
+                GboardPrimaryToolbarResolver.resolveFirstPrimaryBarToken(fakeController));
+    }
+
+    private static final class Holder {
+        public static final Holder a = new Holder();
+    }
+
+    @Test
+    public void quickChipMountsBesideToolsEntryAndRespectsShowWhileTyping() {
+        TestImeService service = Robolectric.buildService(TestImeService.class).create().get();
+        service.installKeyboardHierarchy();
+
+        android.widget.ImageView toolsEntry = new android.widget.ImageView(service);
+        toolsEntry.setTag("access_point.entry");
+        toolsEntry.setClickable(true);
+        toolsEntry.setLayoutParams(new FrameLayout.LayoutParams(96, 96));
+        toolsEntry.layout(0, 12, 96, 108);
+        service.headerHolder.addView(toolsEntry);
+
+        android.widget.TextView suggestionChip = new android.widget.TextView(service);
+        suggestionChip.setText("hello");
+        suggestionChip.setVisibility(View.VISIBLE);
+        service.headerHolder.addView(suggestionChip);
+
+        service.headerHolder.layout(0, 0, 1080, 120);
+        View inputArea = service.getWindow().getWindow().findViewById(android.R.id.inputArea);
+        inputArea.layout(0, 0, 1080, 720);
+
+        List<String> triggered = new ArrayList<>();
+        boolean[] showWhileTyping = {true};
+        GboardHeaderQuickChipRuntime.setQuickChipHost(
+                new GboardHeaderQuickChipRuntime.QuickChipHost() {
+                    @Override
+                    public GboardHeaderQuickChipRuntime.QuickChipState loadQuickChipState(
+                            Context context) {
+                        return new GboardHeaderQuickChipRuntime.QuickChipState(
+                                true,
+                                showWhileTyping[0],
+                                new ToolbarButton(
+                                        "clipboard",
+                                        "Clipboard",
+                                        new ColorDrawable(Color.WHITE),
+                                        false));
+                    }
+
+                    @Override
+                    public boolean triggerButton(InputMethodService s, String token) {
+                        triggered.add(token);
+                        return true;
+                    }
+
+                    @Override
+                    public void maybeSyncCatalog(Context context) {
+                    }
+                });
+
+        GboardHeaderQuickChipRuntime.onInputViewStarted(service);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+
+        View chip = inputArea.findViewWithTag(GboardHeaderQuickChipRuntime.QUICK_CHIP_TAG);
+        assertNotNull(chip);
+        assertEquals(View.VISIBLE, chip.getVisibility());
+        assertTrue(chip.getTranslationX() >= 96f);
+
+        assertTrue(chip.performClick());
+        assertEquals(List.of("clipboard"), triggered);
+
+        showWhileTyping[0] = false;
+        GboardHeaderQuickChipRuntime.refreshNowForTest();
+        assertEquals(View.GONE, chip.getVisibility());
     }
 
     public static final class TestImeService extends InputMethodService {

@@ -4,12 +4,18 @@ public final class GboardSwipeDismissGesture {
     public static final float DISTANCE_DP = 48f;
     public static final float DIRECTION_RATIO = 1.2f;
     public static final long DEFAULT_LONG_PRESS_TIMEOUT_MS = 300L;
-    public static final long MAX_SWIPE_DURATION_MS = 500L;
+    public static final long MAX_INITIAL_DWELL_MS = 140L;
+    public static final long MAX_MID_GESTURE_STALL_MS = 110L;
+    public static final float STALL_PROGRESS_DP = 4f;
+    public static final long MAX_SWIPE_DURATION_MS = 400L;
 
     private int pointerId = -1;
     private float downX;
     private float downY;
     private long downTime;
+    private float stallAnchorX;
+    private float stallAnchorY;
+    private long stallAnchorTime;
     private boolean hasLeftTouchSlop;
     private boolean consumed;
 
@@ -30,6 +36,9 @@ public final class GboardSwipeDismissGesture {
             downX = x;
             downY = y;
             this.downTime = downTime;
+            stallAnchorX = x;
+            stallAnchorY = y;
+            stallAnchorTime = downTime;
         }
     }
 
@@ -46,6 +55,7 @@ public final class GboardSwipeDismissGesture {
         float dx = Math.abs(x - downX);
         float dy = y - downY;
         float safeTouchSlop = Math.max(touchSlop, 0f);
+        float safeDensity = density > 0f ? density : 1f;
 
         // 1. Disqualify upward movement past touch slop (e.g. dragging a candidate to delete target).
         if (dy < -safeTouchSlop) {
@@ -59,12 +69,12 @@ public final class GboardSwipeDismissGesture {
             return false;
         }
 
-        // 3. Time-based long press and slow drag disqualification:
+        // 3. Time-based hold, mid-gesture pause, and slow drag disqualification:
         if (eventTime > 0L && downTime > 0L && eventTime >= downTime) {
             long elapsed = eventTime - downTime;
             long effectiveTimeout = longPressTimeout > 0L
-                    ? Math.min(longPressTimeout, DEFAULT_LONG_PRESS_TIMEOUT_MS)
-                    : DEFAULT_LONG_PRESS_TIMEOUT_MS;
+                    ? Math.min(longPressTimeout, MAX_INITIAL_DWELL_MS)
+                    : MAX_INITIAL_DWELL_MS;
 
             // If the gesture lingers past max swipe duration, disqualify as a slow drag/scroll.
             if (elapsed > MAX_SWIPE_DURATION_MS) {
@@ -74,24 +84,39 @@ public final class GboardSwipeDismissGesture {
 
             boolean withinSlop = (dx <= safeTouchSlop && Math.abs(dy) <= safeTouchSlop);
             if (withinSlop) {
-                // If stationary within touch slop past long press timeout,
-                // a long press was triggered in the underlying view (e.g. toolbar reorder / candidate delete).
                 if (elapsed >= effectiveTimeout) {
                     reset();
                     return false;
                 }
             } else if (!hasLeftTouchSlop) {
-                // First movement outside touch slop: if it took longer than long-press timeout to begin moving,
-                // the view already triggered a long press before the drag started.
+                // Pointer must exit touch slop promptly; resting/holding first disqualifies it.
                 if (elapsed >= effectiveTimeout) {
                     reset();
                     return false;
                 }
                 hasLeftTouchSlop = true;
+                stallAnchorX = x;
+                stallAnchorY = y;
+                stallAnchorTime = eventTime;
+            } else {
+                // Even after leaving touch slop (e.g., thumb micro-jitter), holding in place
+                // before reaching activationDistance disqualifies a subsequent downward flick.
+                float movedSinceAnchor = (float) Math.hypot(x - stallAnchorX, y - stallAnchorY);
+                float progressThreshold = STALL_PROGRESS_DP * safeDensity;
+                if (movedSinceAnchor < progressThreshold || y <= stallAnchorY) {
+                    if (stallAnchorTime > 0L
+                            && (eventTime - stallAnchorTime) >= MAX_MID_GESTURE_STALL_MS) {
+                        reset();
+                        return false;
+                    }
+                } else {
+                    stallAnchorX = x;
+                    stallAnchorY = y;
+                    stallAnchorTime = eventTime;
+                }
             }
         }
 
-        float safeDensity = density > 0f ? density : 1f;
         float activationDistance = DISTANCE_DP * safeDensity;
 
         if (dy >= activationDistance && dy >= dx * DIRECTION_RATIO) {
@@ -112,6 +137,9 @@ public final class GboardSwipeDismissGesture {
     public void reset() {
         pointerId = -1;
         downTime = 0L;
+        stallAnchorX = 0f;
+        stallAnchorY = 0f;
+        stallAnchorTime = 0L;
         hasLeftTouchSlop = false;
         consumed = false;
     }

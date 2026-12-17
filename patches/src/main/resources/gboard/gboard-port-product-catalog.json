@@ -7,6 +7,17 @@
     "runtime_feature_mask": false
   },
   "binding_contracts": {
+    "always_autocorrect_ime_create": "method",
+    "always_autocorrect_input_start": "method",
+    "always_autocorrect_is_datetime": "method",
+    "always_autocorrect_is_number": "method",
+    "always_autocorrect_is_phone": "method",
+    "always_autocorrect_is_type_null": "method",
+    "always_autocorrect_latin_autocorrect": "method",
+    "always_autocorrect_post_correction": "method",
+    "always_autocorrect_should_autocorrect": "method",
+    "always_autocorrect_should_learn": "method",
+    "always_autocorrect_should_show_suggestions": "method",
     "ap_catalog_copy": "method",
     "ap_controller_order_field": "field",
     "ap_descriptor_action": "method",
@@ -246,6 +257,8 @@
     "voice_mdd_constructor": "method",
     "voice_native_readiness": "method",
     "web_clipboard_create": "method",
+    "web_clipboard_paste_chip_handler_init": "method",
+    "web_clipboard_paste_chip_handler_ready": "method",
     "writing_official_preference": "method",
     "zhuyin_toggle_popup_action": "method",
     "zhuyin_toggle_popup_target": "method",
@@ -486,6 +499,52 @@
           ],
           "runtime_calls": [
             "AI_WRITING_TOOLS_RUNTIME_NOTE_OFFICIAL_PREFERENCE"
+          ]
+        }
+      ]
+    },
+    {
+      "feature_id": "always_autocorrect",
+      "public_patch_name": "Always Autocorrect",
+      "feature_marker": "dev.jason.gboardpatches.feature.always_autocorrect",
+      "target_family_ids": [
+        "alwaysautocorrect"
+      ],
+      "migration_scope": "version-sensitive",
+      "consumer_files": [
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/features/alwaysautocorrect/GboardAlwaysAutocorrectBytecodePatch.kt",
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/features/alwaysautocorrect/GboardAlwaysAutocorrectFeatureMarkerPatch.kt",
+        "patches/src/main/kotlin/dev/jason/gboardpatches/patches/gboard/registry/GboardPatchRegistry.kt"
+      ],
+      "contributions": [
+        {
+          "contribution_id": "always_autocorrect.policy",
+          "anchor_family_id": "dedicated_bytecode",
+          "phase": "dedicated",
+          "order": 1980,
+          "required_bindings": [
+            "always_autocorrect_ime_create",
+            "always_autocorrect_input_start",
+            "always_autocorrect_is_datetime",
+            "always_autocorrect_is_number",
+            "always_autocorrect_is_phone",
+            "always_autocorrect_is_type_null",
+            "always_autocorrect_latin_autocorrect",
+            "always_autocorrect_post_correction",
+            "always_autocorrect_should_autocorrect",
+            "always_autocorrect_should_learn",
+            "always_autocorrect_should_show_suggestions"
+          ],
+          "runtime_calls": [
+            "ALWAYS_AUTOCORRECT_RUNTIME_ON_CREATE",
+            "ALWAYS_AUTOCORRECT_RUNTIME_ON_INPUT_VIEW_STARTED",
+            "ALWAYS_AUTOCORRECT_RUNTIME_BEGIN_EVAL",
+            "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_AUTO_CORRECT",
+            "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_LEARN",
+            "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_SHOW_SUGGESTIONS",
+            "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_POST_CORRECTION",
+            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_TYPE_NULL_GATE",
+            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE"
           ]
         }
       ]
@@ -2223,7 +2282,9 @@
           "required_bindings": [
             "frosted_hidden",
             "frosted_shown",
-            "web_clipboard_create"
+            "web_clipboard_create",
+            "web_clipboard_paste_chip_handler_init",
+            "web_clipboard_paste_chip_handler_ready"
           ],
           "runtime_calls": [
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_LATIN_IME_ON_CREATE",
@@ -2235,7 +2296,9 @@
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_PROVIDER_DELETE",
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_PROVIDER_DELETE",
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_CLIPS_DELETED",
-            "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_CLIPS_DELETED"
+            "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_CLIPS_DELETED",
+            "WEB_CLIPBOARD_PASTE_CHIP_ON_HANDLER_CREATED",
+            "WEB_CLIPBOARD_PASTE_CHIP_ON_AUTO_PASTE_READY"
           ]
         }
       ]

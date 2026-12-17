@@ -61,7 +61,7 @@ public final class ClipboardSyncService extends Service {
     private static volatile ClipboardSyncService activeService;
     private static volatile ClipboardSyncWebPortal activePortal;
 
-    private final Object incomingImageFileLock = new Object();
+    private static final Object INCOMING_IMAGE_FILE_LOCK = new Object();
 
     private boolean foregroundRefused;
     private ClipboardSyncWebPortal webPortal;
@@ -408,8 +408,8 @@ public final class ClipboardSyncService extends Service {
         }
         String sha256 = WebClipboardMediaStore.sha256Hex(imageBytes);
         long clipTimestampMs = nextMonotonicClipTimestampMs(System.currentTimeMillis());
-        File targetFile = writeIncomingImageFile(imageBytes, resolvedMime, clipTimestampMs);
-        Uri contentUri = buildIncomingImageFileProviderUri(targetFile);
+        File targetFile = writeIncomingImageFile(this, imageBytes, resolvedMime, clipTimestampMs);
+        Uri contentUri = buildIncomingImageFileProviderUri(this, targetFile);
         ClipDescription description = new ClipDescription(
                 ClipboardSyncIngressContract.WEB_CLIPBOARD_LABEL,
                 new String[] { resolvedMime });
@@ -421,7 +421,7 @@ public final class ClipboardSyncService extends Service {
             Log.w(TAG, "Failed to apply web clipboard image to phone", throwable);
             throw new IllegalStateException("Failed to apply web clipboard image", throwable);
         }
-        insertImageIntoClipboardHistoryBestEffort(contentUri, clipTimestampMs);
+        insertImageIntoClipboardHistoryBestEffort(this, contentUri, clipTimestampMs);
         updateNotification("Image applied from Web");
     }
 
@@ -430,9 +430,13 @@ public final class ClipboardSyncService extends Service {
         return LAST_HISTORY_CLIP_ID.updateAndGet(previous -> Math.max(safeNow, previous + 1L));
     }
 
-    private File writeIncomingImageFile(byte[] imageBytes, String mimeType, long timestampMs) {
-        synchronized (incomingImageFileLock) {
-            File dir = new File(getFilesDir(), INCOMING_IMAGE_DIR_NAME);
+    static File writeIncomingImageFile(
+            Context context, byte[] imageBytes, String mimeType, long timestampMs) {
+        Context app = context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : context;
+        synchronized (INCOMING_IMAGE_FILE_LOCK) {
+            File dir = new File(app.getFilesDir(), INCOMING_IMAGE_DIR_NAME);
             if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory()) {
                 throw new IllegalStateException("Unable to create incoming image directory");
             }
@@ -451,23 +455,24 @@ public final class ClipboardSyncService extends Service {
         }
     }
 
-    private Uri buildIncomingImageFileProviderUri(File targetFile) {
+    static Uri buildIncomingImageFileProviderUri(Context context, File targetFile) {
         return new Uri.Builder()
                 .scheme("content")
-                .authority(getPackageName() + ".fileprovider")
+                .authority(context.getPackageName() + ".fileprovider")
                 .appendPath(INCOMING_IMAGE_DIR_NAME)
                 .appendPath(targetFile.getName())
                 .build();
     }
 
-    private void insertImageIntoClipboardHistoryBestEffort(Uri contentUri, long timestampMs) {
-        if (contentUri == null) {
+    static void insertImageIntoClipboardHistoryBestEffort(
+            Context context, Uri contentUri, long timestampMs) {
+        if (context == null || contentUri == null) {
             return;
         }
         try {
             Uri clipsUri = new Uri.Builder()
                     .scheme("content")
-                    .authority(getPackageName() + ".clipboard_content")
+                    .authority(context.getPackageName() + ".clipboard_content")
                     .appendPath("clips")
                     .build();
             ContentValues values = new ContentValues();
@@ -479,13 +484,13 @@ public final class ClipboardSyncService extends Service {
             values.put("entity_type", 0);
             values.put("uri", contentUri.toString());
             values.put("sensitive", false);
-            getContentResolver().insert(clipsUri, values);
+            context.getContentResolver().insert(clipsUri, values);
         } catch (Throwable throwable) {
             Log.w(TAG, LOG_PREFIX + " clipboard history image insert skipped", throwable);
         }
     }
 
-    private void pruneIncomingImageFilesLocked(File dir, File keepFile) {
+    private static void pruneIncomingImageFilesLocked(File dir, File keepFile) {
         File[] files = dir.listFiles((currentDir, name) ->
                 name != null && name.startsWith(INCOMING_IMAGE_PREFIX));
         if (files == null || files.length <= MAX_INCOMING_IMAGE_FILES) {

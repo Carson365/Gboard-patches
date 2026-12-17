@@ -93,9 +93,9 @@ class GboardWebClipboardRuntimePreservationTest {
     }
 
     private companion object {
-        // Includes U32HubPairingActivity 2-phase pair_code claim, key-switch prompt, and secret filter.
+        // Includes GboardNativePasteChipBridge and direct SSE chip_sync handling without touching system clipboard.
         const val RUNTIME_JAVA_SHA256 =
-            "3FA6A11FBE60F067E05C5491016FC86B57DEDDFF0489F24AE0482E4237B85B93"
+            "2B81216F2F4B4A4E80EB5D1149E6F3B20D01DAA30E55A4FD118C61A7F94BDFE8"
         const val PORTAL_ASSETS_SHA256 =
             "3147017DAFD4EAD595D833C0746A0E0636ACD0CFC55990AF0663E8C9830146A0"
         const val RESOURCE_SHA256 =

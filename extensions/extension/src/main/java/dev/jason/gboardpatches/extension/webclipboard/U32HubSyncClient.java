@@ -21,6 +21,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -710,6 +711,7 @@ public final class U32HubSyncClient {
         final String text;
         final String dedupeTag;
         final String replacedTag;
+        final U32ClipCrypto.DecryptedClip dec;
 
         ResolvedInboundItem(
                 JSONObject raw,
@@ -721,7 +723,8 @@ public final class U32HubSyncClient {
                 String kind,
                 String text,
                 String dedupeTag,
-                String replacedTag) {
+                String replacedTag,
+                U32ClipCrypto.DecryptedClip dec) {
             this.raw = raw;
             this.tsMs = tsMs;
             this.isClear = isClear;
@@ -732,6 +735,7 @@ public final class U32HubSyncClient {
             this.text = text;
             this.dedupeTag = dedupeTag;
             this.replacedTag = replacedTag;
+            this.dec = dec;
         }
     }
 
@@ -755,7 +759,7 @@ public final class U32HubSyncClient {
             }
             return new ResolvedInboundItem(
                     item, tsMs, true, false, false, ownSource,
-                    "clear", "", "", "");
+                    "clear", "", "", "", null);
         }
         String rawKind = item.optString("kind", "text");
         if (item.optBoolean("deleted", false)
@@ -768,7 +772,7 @@ public final class U32HubSyncClient {
             }
             return new ResolvedInboundItem(
                     item, tsMs, false, true, false, ownSource,
-                    "delete", "", dedupeTag, "");
+                    "delete", "", dedupeTag, "", null);
         }
         U32ClipCrypto.DecryptedClip dec = crypto.decryptClipPayload(item);
         if (dec == null) {
@@ -780,7 +784,7 @@ public final class U32HubSyncClient {
         boolean isEdit = item.optBoolean("_is_edit", false) || !replacedTag.isEmpty();
         return new ResolvedInboundItem(
                 item, tsMs, false, false, isEdit, own,
-                dec.kind, dec.text, "", replacedTag);
+                dec.kind, dec.text, "", replacedTag, dec);
     }
 
     static boolean applySinceBatch(
@@ -1059,6 +1063,8 @@ public final class U32HubSyncClient {
                                         } catch (Throwable ignored) {
                                         }
                                     }
+                                } else if ("chip_sync".equals(evType)) {
+                                    handleChipSyncEvent(app, device, prefs, item, hubUrl, token);
                                 } else if ("clear".equals(evType)
                                         || "delete".equals(evType)
                                         || "clip_delete".equals(evType)
@@ -1312,6 +1318,148 @@ public final class U32HubSyncClient {
             notifyLocalClipboardUiRefresh();
             return true;
         } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static boolean handleChipSyncEvent(
+            Context app,
+            String device,
+            SharedPreferences prefs,
+            JSONObject item,
+            String hubUrl,
+            String token) {
+        if (app == null || item == null) {
+            return false;
+        }
+        U32ClipCrypto crypto = getCrypto(prefs);
+        if (crypto == null) {
+            logWarn("u32 skipping chip_sync: E2EE key missing or unreadable", null);
+            return false;
+        }
+        ResolvedInboundItem resolved = resolveInboundItem(item, device, crypto);
+        if (resolved == null || resolved.isClear || resolved.isDelete || resolved.dec == null) {
+            return false;
+        }
+        long syncTsMs = item.optLong("sync_ts_ms", 0L);
+        long chipTsMs = syncTsMs > 0L
+                ? syncTsMs
+                : (resolved.tsMs > 0L ? resolved.tsMs : System.currentTimeMillis());
+        if ("text".equals(resolved.kind) && !resolved.text.isEmpty()) {
+            upsertOrBumpLocalGboardText(app, resolved.text, chipTsMs);
+            GboardNativePasteChipBridge.pushTextChip(app, resolved.text, chipTsMs);
+            return true;
+        }
+        if ("image".equals(resolved.kind)) {
+            return applyInboundImageChipSync(
+                    app, item, resolved.dec, hubUrl, token, chipTsMs);
+        }
+        return false;
+    }
+
+    private static void upsertOrBumpLocalGboardText(Context app, String text, long tsMs) {
+        if (app == null || text == null || text.isEmpty()) {
+            return;
+        }
+        try {
+            Uri collectionUri = GboardClipboardSnapshotReconciler.clipboardCollectionUri(app);
+            long existingId = -1L;
+            try (Cursor cursor = app.getContentResolver().query(
+                    collectionUri, new String[]{"_id", "text"}, null, null, null)) {
+                if (cursor != null) {
+                    int idCol = cursor.getColumnIndex("_id");
+                    int textCol = cursor.getColumnIndex("text");
+                    if (idCol >= 0 && textCol >= 0) {
+                        while (cursor.moveToNext()) {
+                            if (text.equals(cursor.getString(textCol))) {
+                                existingId = cursor.getLong(idCol);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (existingId != -1L) {
+                long rowTs = tsMs > 0L ? tsMs : System.currentTimeMillis();
+                markSelfSuppressedSha(sha256Hex(text));
+                DEDUPE_TRACKER.remember(text, SystemClock.elapsedRealtime());
+                ContentValues cv = new ContentValues();
+                cv.put("text", text);
+                cv.put("timestamp", rowTs);
+                app.getContentResolver().update(
+                        ContentUris.withAppendedId(collectionUri, existingId), cv, null, null);
+                GboardClipboardSnapshotReconciler.applyUpdateFromHook(existingId, text, null);
+                notifyLocalClipboardUiRefresh();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        insertLocalGboardClipIfAbsent(app, text, tsMs);
+    }
+
+    private static boolean applyInboundImageChipSync(
+            Context app,
+            JSONObject item,
+            U32ClipCrypto.DecryptedClip dec,
+            String hubUrl,
+            String token,
+            long chipTsMs) {
+        if (app == null || dec == null || hubUrl == null || hubUrl.trim().isEmpty()) {
+            return false;
+        }
+        if (dec.mediaKeyB64 == null || dec.mediaKeyB64.isEmpty()
+                || dec.mediaIvB64 == null || dec.mediaIvB64.isEmpty()) {
+            return false;
+        }
+        String mediaPath = item.optString("image_url", "").trim();
+        if (mediaPath.isEmpty()) {
+            String mediaFile = item.optString("media_file", "").trim();
+            if (!mediaFile.isEmpty()) {
+                mediaPath = "/clip/media/" + mediaFile;
+            }
+        }
+        if (mediaPath.isEmpty() && dec.mediaId != null && !dec.mediaId.trim().isEmpty()) {
+            String id = dec.mediaId.trim();
+            mediaPath = id.startsWith("/") ? id : "/clip/media/" + id;
+        }
+        if (mediaPath.isEmpty()) {
+            return false;
+        }
+        String fullUrl;
+        if (mediaPath.startsWith("http://") || mediaPath.startsWith("https://")) {
+            fullUrl = mediaPath;
+        } else {
+            String cleanHub = hubUrl.trim().replaceAll("/+$", "");
+            fullUrl = cleanHub + (mediaPath.startsWith("/") ? mediaPath : "/" + mediaPath);
+        }
+        try {
+            byte[] cipherBytes = httpGetBytes(
+                    fullUrl, token, WebClipboardMediaStore.MAX_IMAGE_BYTES + 1024);
+            if (cipherBytes == null || cipherBytes.length == 0) {
+                return false;
+            }
+            byte[] imageBytes = U32ClipCrypto.decryptMediaBlob(
+                    dec.clientId, dec.mediaId, dec.mediaKeyB64, dec.mediaIvB64, cipherBytes);
+            if (imageBytes == null || imageBytes.length == 0
+                    || imageBytes.length > WebClipboardMediaStore.MAX_IMAGE_BYTES) {
+                return false;
+            }
+            String resolvedMime = WebClipboardMediaStore.detectMimeType(imageBytes, dec.mime);
+            if (resolvedMime == null) {
+                return false;
+            }
+            long clipId = ClipboardSyncService.nextMonotonicClipTimestampMs(chipTsMs);
+            File targetFile = ClipboardSyncService.writeIncomingImageFile(
+                    app, imageBytes, resolvedMime, clipId);
+            Uri contentUri = ClipboardSyncService.buildIncomingImageFileProviderUri(
+                    app, targetFile);
+            ClipboardSyncService.insertImageIntoClipboardHistoryBestEffort(
+                    app, contentUri, clipId);
+            notifyLocalClipboardUiRefresh();
+            GboardNativePasteChipBridge.pushImageChip(app, contentUri, resolvedMime, chipTsMs);
+            return true;
+        } catch (Throwable t) {
+            logWarn("u32 applyInboundImageChipSync failed", t);
             return false;
         }
     }
@@ -1599,6 +1747,54 @@ public final class U32HubSyncClient {
         }
     }
 
+    static byte[] httpGetBytes(String urlStr, String token, int maxBytes) throws Exception {
+        if (!WebClipboardPreferences.isSecureOrTailscaleUrl(urlStr)) {
+            throw new IllegalArgumentException("Blocked insecure non-Tailscale sync URL.");
+        }
+        URL url = new URL(urlStr);
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setRequestMethod("GET");
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        if (token != null && !token.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+        }
+        conn.setRequestProperty("User-Agent", "Gboard-u32-sync/1.0");
+        boolean keepConnection = false;
+        try {
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String errBody = readTruncatedErrorBody(conn);
+                logWarn("u32 HTTP GET " + url.getPath() + " -> " + code
+                        + (errBody.isEmpty() ? "" : " body=" + errBody), null);
+                return null;
+            }
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int total = 0;
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    total += n;
+                    if (total > maxBytes) {
+                        logWarn("u32 HTTP GET " + url.getPath() + " exceeded maxBytes=" + maxBytes, null);
+                        return null;
+                    }
+                    baos.write(buf, 0, n);
+                }
+                keepConnection = true;
+                return baos.toByteArray();
+            }
+        } finally {
+            if (!keepConnection) {
+                try {
+                    conn.disconnect();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     private static String readTruncatedErrorBody(HttpURLConnection conn) {
         try (InputStream err = conn.getErrorStream()) {
             if (err == null) {
@@ -1679,6 +1875,7 @@ public final class U32HubSyncClient {
             pendingDeletedText = "";
             pendingDeletedUntilMs = 0L;
         }
+        GboardNativePasteChipBridge.resetForTests();
     }
 
     static String sha256Hex(String value) {

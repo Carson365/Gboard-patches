@@ -12,6 +12,8 @@ import java.util.List;
 import dev.jason.gboardpatches.extension.accesspoint.GboardAccessPointContributionsRuntime;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardAccessPointCatalogBinding.DiscoveredAccessPoint;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarConfig.CatalogEntry;
+import dev.jason.gboardpatches.extension.secondtoolbar.GboardHeaderQuickChipRuntime.QuickChipHost;
+import dev.jason.gboardpatches.extension.secondtoolbar.GboardHeaderQuickChipRuntime.QuickChipState;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarRuntime.ToolbarButton;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarRuntime.ToolbarHost;
 import dev.jason.gboardpatches.extension.secondtoolbar.GboardSecondToolbarRuntime.ToolbarState;
@@ -27,6 +29,49 @@ public final class GboardSecondToolbarLifecycleRuntime {
     private static volatile ClassLoader catalogBindingLoader;
     private static volatile String lastSyncedCatalogFingerprint = "";
     private static volatile String lastSyncedCatalogJson = "";
+
+    private static final QuickChipHost QUICK_CHIP_HOST = new QuickChipHost() {
+        @Override
+        public QuickChipState loadQuickChipState(Context context) {
+            try {
+                if (context == null || !GboardPatchesFeatureAvailability.hasFeature(
+                        context, GboardPatchesFeatureAvailability.FEATURE_SECOND_TOOLBAR)) {
+                    return new QuickChipState(false, true, null);
+                }
+                SharedPreferences preferences = GboardPatchesSettings.preferencesOrNull(context);
+                if (preferences == null) {
+                    return new QuickChipState(false, true, null);
+                }
+                GboardSecondToolbarSettings.QuickChipSnapshot snapshot =
+                        GboardSecondToolbarSettings.readQuickChip(preferences);
+                if (!snapshot.enabled) {
+                    return new QuickChipState(false, snapshot.showWhileTyping, null);
+                }
+                resolveCatalogBinding(context.getClassLoader());
+                String livePrimary = GboardPrimaryToolbarResolver.resolveFirstPrimaryBarToken();
+                if (!livePrimary.isEmpty()) {
+                    GboardSecondToolbarSettings.cachePrimaryFirstToken(context, livePrimary);
+                }
+                String effectiveToken = snapshot.effectiveToken(livePrimary);
+                ToolbarButton button = GboardPrimaryToolbarResolver.resolveButton(
+                        context, effectiveToken, snapshot.catalog);
+                return new QuickChipState(true, snapshot.showWhileTyping, button);
+            } catch (Throwable failure) {
+                logWarningSafely("Quick chip loadState failed", failure);
+                return new QuickChipState(false, true, null);
+            }
+        }
+
+        @Override
+        public boolean triggerButton(InputMethodService service, String token) {
+            return TOOLBAR_HOST.triggerButton(service, token);
+        }
+
+        @Override
+        public void maybeSyncCatalog(Context context) {
+            TOOLBAR_HOST.maybeSyncCatalog(context);
+        }
+    };
 
     private static final ToolbarHost TOOLBAR_HOST = new ToolbarHost() {
         @Override
@@ -194,6 +239,8 @@ public final class GboardSecondToolbarLifecycleRuntime {
         try {
             ensureToolbarHostInstalled();
             GboardSecondToolbarRuntime.onInputViewStarted(service);
+            GboardHeaderQuickChipRuntime.setQuickChipHost(QUICK_CHIP_HOST);
+            GboardHeaderQuickChipRuntime.onInputViewStarted(service);
         } catch (Throwable failure) {
             logWarningSafely("Second Toolbar start hook failed", failure);
         }
@@ -202,6 +249,7 @@ public final class GboardSecondToolbarLifecycleRuntime {
     public static void end() {
         try {
             GboardSecondToolbarRuntime.onSessionEnded();
+            GboardHeaderQuickChipRuntime.onSessionEnded();
         } catch (Throwable failure) {
             logWarningSafely("Second Toolbar end hook failed", failure);
         }

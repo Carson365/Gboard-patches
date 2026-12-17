@@ -165,6 +165,8 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_PROVIDER_DELETE("Ldev/jason/gboardpatches/extension/webclipboard/GboardWebClipboardCaptureBootstrap;->afterClipboardProviderDelete(I)V"),
     WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_CLIPS_DELETED("Ldev/jason/gboardpatches/extension/webclipboard/GboardWebClipboardCaptureBootstrap;->beforeClipboardClipsDeleted(Ljava/lang/Object;Ljava/lang/Object;)V"),
     WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_CLIPS_DELETED("Ldev/jason/gboardpatches/extension/webclipboard/GboardWebClipboardCaptureBootstrap;->afterClipboardClipsDeleted()V"),
+    WEB_CLIPBOARD_PASTE_CHIP_ON_HANDLER_CREATED("Ldev/jason/gboardpatches/extension/webclipboard/GboardNativePasteChipBridge;->onClipboardHandlerCreated(Ljava/lang/Object;)V"),
+    WEB_CLIPBOARD_PASTE_CHIP_ON_AUTO_PASTE_READY("Ldev/jason/gboardpatches/extension/webclipboard/GboardNativePasteChipBridge;->onAutoPasteReady(Ljava/lang/Object;)V"),
     AI_WRITING_TOOLS_RUNTIME_APPLY_OVERRIDDEN_FLAG_VALUE("Ldev/jason/gboardpatches/extension/writingtools/GboardAiWritingToolsRuntime;->applyOverriddenFlagValue(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     AI_WRITING_TOOLS_VOICE_COMMAND_RUNTIME_APPLY_GEN_AI_INIT_CLIENT_TYPE("Ldev/jason/gboardpatches/extension/writingtools/GboardAiWritingToolsVoiceCommandRuntime;->applyGenAiInitClientType(Ljava/lang/Object;Z)Z"),
     AI_WRITING_TOOLS_VOICE_COMMAND_RUNTIME_APPLY_SMART_EDIT_INIT_CLIENT_TYPE("Ldev/jason/gboardpatches/extension/writingtools/GboardAiWritingToolsVoiceCommandRuntime;->applySmartEditInitClientType(Ljava/lang/Object;Z)Z"),
@@ -180,6 +182,15 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     ZHUYIN_TRADITIONAL_SIMPLIFIED_TOGGLE_RUNTIME_MAYBE_TOGGLE("Ldev/jason/gboardpatches/extension/zhuyintoggle/GboardZhuyinTraditionalSimplifiedToggleRuntime;->maybeToggle(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)Z"),
     ZHUYIN_TRADITIONAL_SIMPLIFIED_TOGGLE_RUNTIME_PATCH_INCOMING_SOFT_KEY_METADATA("Ldev/jason/gboardpatches/extension/zhuyintoggle/GboardZhuyinTraditionalSimplifiedToggleRuntime;->patchIncomingSoftKeyMetadata(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
     ZHUYIN_TRADITIONAL_SIMPLIFIED_TOGGLE_RUNTIME_PATCH_POPUP_ACTION("Ldev/jason/gboardpatches/extension/zhuyintoggle/GboardZhuyinTraditionalSimplifiedToggleRuntime;->patchPopupAction(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"),
+    ALWAYS_AUTOCORRECT_RUNTIME_ON_CREATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->onCreate(Ljava/lang/Object;)V"),
+    ALWAYS_AUTOCORRECT_RUNTIME_ON_INPUT_VIEW_STARTED("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->onInputViewStarted(Ljava/lang/Object;Ljava/lang/Object;)V"),
+    ALWAYS_AUTOCORRECT_RUNTIME_BEGIN_EVAL("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->beginEval(Ljava/lang/Object;)V"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_AUTO_CORRECT("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldAutoCorrect(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_LEARN("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldAutoCorrectLearning(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_SHOULD_SHOW_SUGGESTIONS("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldShowSuggestions(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_POST_CORRECTION("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyShouldActivatePostCorrection(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_TYPE_NULL_GATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyBypassTypeNullGate(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyBypassNumericDateTimeGate(Z)Z"),
 }
 
 internal data class RuntimeAbi(
