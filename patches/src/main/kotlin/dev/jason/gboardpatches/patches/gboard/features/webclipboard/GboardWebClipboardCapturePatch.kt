@@ -184,6 +184,17 @@ internal val gboardWebClipboardCapturePatch = bytecodePatch(
             deleteUtilsOwner.methods.toList(),
         )
         deleteUtils.applyClipboardDeleteUtilsCapture()
+
+        findMutableMethodOrThrow(GboardVersionBindings.webClipboardPasteChipHandlerInit)
+            .applyVoidExitLifecycleDelegate(
+                RuntimeCallId.WEB_CLIPBOARD_PASTE_CHIP_ON_HANDLER_CREATED,
+                "p0 .. p0",
+            )
+        findMutableMethodOrThrow(GboardVersionBindings.webClipboardPasteChipHandlerReady)
+            .applyVoidExitLifecycleDelegate(
+                RuntimeCallId.WEB_CLIPBOARD_PASTE_CHIP_ON_AUTO_PASTE_READY,
+                "p0 .. p0",
+            )
     }
 }
 

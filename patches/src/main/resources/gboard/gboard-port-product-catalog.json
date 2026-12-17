@@ -257,6 +257,8 @@
     "voice_mdd_constructor": "method",
     "voice_native_readiness": "method",
     "web_clipboard_create": "method",
+    "web_clipboard_paste_chip_handler_init": "method",
+    "web_clipboard_paste_chip_handler_ready": "method",
     "writing_official_preference": "method",
     "zhuyin_toggle_popup_action": "method",
     "zhuyin_toggle_popup_target": "method",
@@ -2280,7 +2282,9 @@
           "required_bindings": [
             "frosted_hidden",
             "frosted_shown",
-            "web_clipboard_create"
+            "web_clipboard_create",
+            "web_clipboard_paste_chip_handler_init",
+            "web_clipboard_paste_chip_handler_ready"
           ],
           "runtime_calls": [
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_LATIN_IME_ON_CREATE",
@@ -2292,7 +2296,9 @@
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_PROVIDER_DELETE",
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_PROVIDER_DELETE",
             "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_BEFORE_CLIPBOARD_CLIPS_DELETED",
-            "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_CLIPS_DELETED"
+            "WEB_CLIPBOARD_CAPTURE_BOOTSTRAP_AFTER_CLIPBOARD_CLIPS_DELETED",
+            "WEB_CLIPBOARD_PASTE_CHIP_ON_HANDLER_CREATED",
+            "WEB_CLIPBOARD_PASTE_CHIP_ON_AUTO_PASTE_READY"
           ]
         }
       ]
