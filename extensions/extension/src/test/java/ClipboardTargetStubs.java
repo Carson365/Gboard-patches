@@ -54,7 +54,9 @@ class fqx {
 
 class jt {
     public final List<Integer> removed = new ArrayList<>();
+    public int refreshCount;
     public void n(int position) { removed.add(Integer.valueOf(position)); }
+    public void gC() { refreshCount++; }
 }
 
 class fqn extends jt {
@@ -62,7 +64,6 @@ class fqn extends jt {
     public final List<Object> n;
     public int o;
     public int z;
-    public int refreshCount;
 
     fqn(Context context, List<Object> items, int recentCount, int pinnedVisibleCount) {
         e = context;
@@ -73,7 +74,7 @@ class fqn extends jt {
 
     public void F() {}
     public void p(kr holder, int position) {}
-    private void R() { refreshCount++; }
+    private void R() {}
 }
 
 class kr {}

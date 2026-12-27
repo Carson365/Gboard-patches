@@ -12,13 +12,14 @@ final class GboardClipboardRetentionFeature {
     }
 
     long effectiveVisibleCutoff(long now, long ttlMs, long lastVisibleTimestamp) {
+        long safeLastVisible = Math.min(lastVisibleTimestamp, now);
         long fallbackBase = ttlMs < 0L
                 ? 0L
                 : now - GboardClipboardRuntimeSupport.STOCK_CLIPBOARD_TTL_MS;
         return support.runSafely("compute clipboard retention cutoff", () -> {
             long baseCutoff = ttlMs < 0L ? 0L : now - ttlMs;
-            return Long.valueOf(Math.max(baseCutoff, lastVisibleTimestamp));
-        }, Long.valueOf(Math.max(fallbackBase, lastVisibleTimestamp))).longValue();
+            return Long.valueOf(Math.max(baseCutoff, safeLastVisible));
+        }, Long.valueOf(Math.max(fallbackBase, safeLastVisible))).longValue();
     }
 
     long remainingMs(long clipTimestamp, long ttlMs) {

@@ -47,7 +47,12 @@ public final class GboardAlwaysAutocorrectSettings {
                 readBool(preferences, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_NUMERIC_DATETIME,
                         GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_NUMERIC_DATETIME),
                 readBool(preferences, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_PASSWORD,
-                        GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_PASSWORD));
+                        GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_PASSWORD),
+                readBool(preferences, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_ENTER_AUTOCORRECT,
+                        GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_ENTER_AUTOCORRECT),
+                readBool(preferences,
+                        GboardAlwaysAutocorrectConfig.PREF_KEY_SUPPRESS_SPELLCHECK_POPUP,
+                        GboardAlwaysAutocorrectConfig.DEFAULT_SUPPRESS_SPELLCHECK_POPUP));
     }
 
     public static boolean writeEnabled(Context context, boolean value) {
@@ -95,6 +100,8 @@ public final class GboardAlwaysAutocorrectSettings {
         public final boolean forceTypeNull;
         public final boolean forceNumericDateTime;
         public final boolean forcePassword;
+        public final boolean forceEnterAutocorrect;
+        public final boolean suppressSpellcheckPopup;
 
         public Snapshot(
                 boolean enabled,
@@ -107,6 +114,25 @@ public final class GboardAlwaysAutocorrectSettings {
                 boolean forceTypeNull,
                 boolean forceNumericDateTime,
                 boolean forcePassword) {
+            this(enabled, forceAppOptOut, forceMissingFlag, forceSearchFilter, forceWebEditText,
+                    forceUri, forceEmail, forceTypeNull, forceNumericDateTime, forcePassword,
+                    GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_ENTER_AUTOCORRECT,
+                    GboardAlwaysAutocorrectConfig.DEFAULT_SUPPRESS_SPELLCHECK_POPUP);
+        }
+
+        public Snapshot(
+                boolean enabled,
+                boolean forceAppOptOut,
+                boolean forceMissingFlag,
+                boolean forceSearchFilter,
+                boolean forceWebEditText,
+                boolean forceUri,
+                boolean forceEmail,
+                boolean forceTypeNull,
+                boolean forceNumericDateTime,
+                boolean forcePassword,
+                boolean forceEnterAutocorrect,
+                boolean suppressSpellcheckPopup) {
             this.enabled = enabled;
             this.forceAppOptOut = forceAppOptOut;
             this.forceMissingFlag = forceMissingFlag;
@@ -117,6 +143,8 @@ public final class GboardAlwaysAutocorrectSettings {
             this.forceTypeNull = forceTypeNull;
             this.forceNumericDateTime = forceNumericDateTime;
             this.forcePassword = forcePassword;
+            this.forceEnterAutocorrect = forceEnterAutocorrect;
+            this.suppressSpellcheckPopup = suppressSpellcheckPopup;
         }
 
         public static Snapshot defaults() {
@@ -130,7 +158,9 @@ public final class GboardAlwaysAutocorrectSettings {
                     GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_EMAIL,
                     GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_TYPE_NULL,
                     GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_NUMERIC_DATETIME,
-                    GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_PASSWORD);
+                    GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_PASSWORD,
+                    GboardAlwaysAutocorrectConfig.DEFAULT_FORCE_ENTER_AUTOCORRECT,
+                    GboardAlwaysAutocorrectConfig.DEFAULT_SUPPRESS_SPELLCHECK_POPUP);
         }
     }
 }

@@ -1,12 +1,17 @@
 package dev.jason.gboardpatches.patches.gboard.features.alwaysautocorrect
 
 import app.morphe.patcher.extensions.InstructionExtensions.addInstructions
+import app.morphe.patcher.extensions.InstructionExtensions.addInstructionsWithLabels
 import app.morphe.patcher.extensions.InstructionExtensions.replaceInstruction
 import app.morphe.patcher.patch.bytecodePatch
 import app.morphe.patcher.util.proxy.mutableTypes.MutableMethod
+import app.morphe.patcher.util.smali.ExternalLabel
 import com.android.tools.smali.dexlib2.iface.instruction.OneRegisterInstruction
 import com.android.tools.smali.dexlib2.iface.instruction.ReferenceInstruction
+import com.android.tools.smali.dexlib2.iface.instruction.TwoRegisterInstruction
+import com.android.tools.smali.dexlib2.iface.reference.FieldReference
 import com.android.tools.smali.dexlib2.iface.reference.MethodReference
+import dev.jason.gboardpatches.patches.gboard.shared.GboardFieldTarget
 import dev.jason.gboardpatches.patches.gboard.shared.GboardMethodTarget
 import dev.jason.gboardpatches.patches.gboard.shared.applyEntryLifecycleDelegate
 import dev.jason.gboardpatches.patches.gboard.shared.findMutableMethodOrThrow
@@ -111,7 +116,99 @@ internal val gboardAlwaysAutocorrectBytecodePatch = bytecodePatch(
                 delegate = RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_SEARCH_DECODER_GATE,
             )
         }
+        findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectLatinActivate).apply {
+            applyEntryLifecycleDelegate(
+                RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_BEGIN_EVAL,
+                "p1 .. p1",
+            )
+            applyEnterAutocorrectOverride(
+                enterField = GboardVersionBindings.alwaysAutocorrectLatinEnterField,
+            )
+        }
+        findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectSpellcheckSentence)
+            .applySpellcheckSuppressionGuard(
+                RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_SENTENCE_SPELLCHECK,
+            )
+        findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectSpellcheckWord)
+            .applySpellcheckSuppressionGuard(
+                RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_WORD_SPELLCHECK,
+            )
+        findMutableMethodOrThrow(GboardVersionBindings.alwaysAutocorrectSpellcheckWordsMultiple)
+            .applySpellcheckSuppressionGuard(
+                RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_WORDS_MULTIPLE_SPELLCHECK,
+            )
     }
+}
+
+internal fun MutableMethod.applyEnterAutocorrectOverride(
+    enterField: GboardFieldTarget,
+) {
+    val abi = RuntimeAbiCatalog.abi(
+        RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_APPLY_ENTER_AUTOCORRECT,
+    )
+    val instructions = implementation?.instructions
+        ?: error("No instructions in $definingClass->$name")
+    if (instructions.any { it.isMethodReference(abi.reference) }) {
+        return
+    }
+    val iputIndices = instructions.indices.filter { index ->
+        instructions[index].isOpcode("IPUT_BOOLEAN") &&
+            ((instructions[index] as? ReferenceInstruction)?.reference as? FieldReference)
+                ?.let { enterField.matches(it) } == true
+    }
+    check(iputIndices.isNotEmpty()) {
+        "Could not find IPUT_BOOLEAN for ${enterField.reference} in $definingClass->$name"
+    }
+    iputIndices.asReversed().forEach { iputIndex ->
+        val iput = instructions[iputIndex] as TwoRegisterInstruction
+        val valueRegister = iput.registerA
+        val ownerRegister = iput.registerB
+        // Replace IPUT_BOOLEAN in-place so branches reaching the write still evaluate the override.
+        replaceInstruction(
+            iputIndex,
+            RuntimeCallEmitter.invoke(
+                RuntimeCallId.ALWAYS_AUTOCORRECT_RUNTIME_APPLY_ENTER_AUTOCORRECT,
+                "v$valueRegister",
+            ),
+        )
+        addInstructions(
+            iputIndex + 1,
+            """
+                move-result v$valueRegister
+                iput-boolean v$valueRegister, v$ownerRegister, ${enterField.reference}
+            """.trimIndent(),
+        )
+    }
+}
+
+internal fun MutableMethod.applySpellcheckSuppressionGuard(
+    delegate: RuntimeCallId,
+) {
+    val abi = RuntimeAbiCatalog.abi(delegate)
+    val instructions = implementation?.instructions
+        ?: error("No instructions in $definingClass->$name")
+    val existing = instructions.count { it.isMethodReference(abi.reference) }
+    if (existing > 0) {
+        check(existing == 1 && instructions.first().isMethodReference(abi.reference)) {
+            "Malformed spellcheck suppression guard in $definingClass->$name"
+        }
+        return
+    }
+    addInstructions(0, "nop")
+    val continuation = implementation!!.instructions[0]
+    addInstructionsWithLabels(
+        0,
+        """
+            ${RuntimeCallEmitter.invoke(delegate, "p0 .. p1")}
+
+            move-result-object v0
+
+            if-eqz v0, :jasondev_continue_spellcheck
+
+            return-object v0
+        """.trimIndent(),
+        ExternalLabel("jasondev_continue_spellcheck", continuation),
+    )
 }
 
 internal fun MutableMethod.applyBooleanReturnOverrideDelegate(

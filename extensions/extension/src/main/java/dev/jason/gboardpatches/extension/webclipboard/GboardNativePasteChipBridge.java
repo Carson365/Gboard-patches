@@ -234,11 +234,64 @@ public final class GboardNativePasteChipBridge {
             Class<?> listType = iMethod.getParameterTypes()[0];
             Method singleListMethod = listType.getMethod("r", Object.class);
             Object singleList = singleListMethod.invoke(null, clipItem);
-            iMethod.setAccessible(true);
-            iMethod.invoke(handler, singleList);
+            if (!dispatchDirectToAutoPasteHelper(handler, singleList)) {
+                iMethod.setAccessible(true);
+                iMethod.invoke(handler, singleList);
+            }
         } catch (Throwable t) {
             Log.w(TAG, "Failed to dispatch native paste chip", t);
         }
+    }
+
+    private static boolean dispatchDirectToAutoPasteHelper(Object handler, Object singleList) {
+        if (handler == null || singleList == null) {
+            return false;
+        }
+        try {
+            Field kField = findField(handler.getClass(), "k");
+            Object autoPasteHelper = kField != null ? kField.get(handler) : null;
+            if (autoPasteHelper == null) {
+                return false;
+            }
+            Class<?> helperClass = autoPasteHelper.getClass();
+            Field jField = findField(helperClass, "j");
+            Field mField = findField(helperClass, "m");
+            Field rField = findField(helperClass, "r");
+            Method cMethod = findZeroArgVoidMethodByName(helperClass, "c");
+            Method jMethod = findZeroArgVoidMethodByName(helperClass, "j");
+            if (jField == null || mField == null || rField == null
+                    || cMethod == null || jMethod == null) {
+                return false;
+            }
+            jField.setAccessible(true);
+            mField.setAccessible(true);
+            rField.setAccessible(true);
+            cMethod.setAccessible(true);
+            jMethod.setAccessible(true);
+            jField.set(autoPasteHelper, singleList);
+            mField.setBoolean(autoPasteHelper, false);
+            rField.setBoolean(autoPasteHelper, false);
+            cMethod.invoke(autoPasteHelper);
+            jMethod.invoke(autoPasteHelper);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static Method findZeroArgVoidMethodByName(Class<?> owner, String name) {
+        Class<?> cur = owner;
+        while (cur != null && cur != Object.class) {
+            for (Method method : cur.getDeclaredMethods()) {
+                if (name.equals(method.getName())
+                        && method.getParameterCount() == 0
+                        && method.getReturnType() == void.class) {
+                    return method;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
     }
 
     private static Method findSingleArgMethodByName(Class<?> owner, String name) {

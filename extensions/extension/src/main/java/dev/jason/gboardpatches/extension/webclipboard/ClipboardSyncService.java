@@ -252,7 +252,9 @@ public final class ClipboardSyncService extends Service {
                 activeService = null;
             }
             clipboardPublishExecutor.shutdownNow();
-            U32HubSyncClient.stopSse();
+            if (!U32HubSyncClient.isConfigured(this)) {
+                U32HubSyncClient.stopSse();
+            }
             WebClipboardTileController.markRuntimeActive(this, false);
             stopWebPortal();
             WebClipboardTileController.requestTileRefresh(this);

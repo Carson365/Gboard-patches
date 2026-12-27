@@ -786,7 +786,7 @@ final class GboardClipboardRuntimeSupport {
                     int.class, long.class);
             adapterNotifyItemRemovedMethod = declaredMethod(adapterClass.getSuperclass(),
                     "n", int.class);
-            adapterRefreshMethod = declaredMethod(adapterClass, "R");
+            adapterRefreshMethod = declaredMethod(adapterClass.getSuperclass(), "gC");
             this.clipItemViewHolderClass = clipItemViewHolderClass;
             recentHeader = declaredField(clipClass, "a").get(null);
             pinnedHeader = declaredField(clipClass, "b").get(null);
