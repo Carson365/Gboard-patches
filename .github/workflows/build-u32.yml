@@ -85,7 +85,7 @@ jobs:
           log_path = pathlib.Path("/tmp/gradle-build.log")
           if log_path.exists():
               lines = log_path.read_text(errors="replace").splitlines()
-              err_lines = [l for l in lines if re.search(r"(^e: |error:|Execution failed|> Task .* FAILED|What went wrong|FAILURE:)", l)]
+              err_lines = [l for l in lines if re.search(r"(^e: |error:|Execution failed|> Task .* FAILED|What went wrong|FAILURE:|^\s*> )", l)]
               tail = "\n".join(lines[-80:])
               summary = "MATCHED ERRORS:\n" + "\n".join(err_lines[-40:]) + "\n\nLOG TAIL:\n" + tail
               emit("error", "Gradle Failure Log", summary)
