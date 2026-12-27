@@ -12,7 +12,9 @@ final class GboardClipboardRetentionFeature {
     }
 
     long effectiveVisibleCutoff(long now, long ttlMs, long lastVisibleTimestamp) {
-        long safeLastVisible = Math.min(lastVisibleTimestamp, now);
+        long safeLastVisible = lastVisibleTimestamp <= 0L || lastVisibleTimestamp > now
+                ? 0L
+                : lastVisibleTimestamp;
         long fallbackBase = ttlMs < 0L
                 ? 0L
                 : now - GboardClipboardRuntimeSupport.STOCK_CLIPBOARD_TTL_MS;
