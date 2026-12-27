@@ -17,12 +17,17 @@
     "always_autocorrect_is_search_field": "method",
     "always_autocorrect_is_search_ime_action": "method",
     "always_autocorrect_is_type_null": "method",
+    "always_autocorrect_latin_activate": "method",
     "always_autocorrect_latin_autocorrect": "method",
     "always_autocorrect_latin_decoder_params": "method",
+    "always_autocorrect_latin_enter_field": "field",
     "always_autocorrect_post_correction": "method",
     "always_autocorrect_should_autocorrect": "method",
     "always_autocorrect_should_learn": "method",
     "always_autocorrect_should_show_suggestions": "method",
+    "always_autocorrect_spellcheck_sentence": "method",
+    "always_autocorrect_spellcheck_word": "method",
+    "always_autocorrect_spellcheck_words_multiple": "method",
     "ap_catalog_copy": "method",
     "ap_controller_order_field": "field",
     "ap_descriptor_action": "method",
@@ -538,12 +543,17 @@
             "always_autocorrect_is_search_field",
             "always_autocorrect_is_search_ime_action",
             "always_autocorrect_is_type_null",
+            "always_autocorrect_latin_activate",
             "always_autocorrect_latin_autocorrect",
             "always_autocorrect_latin_decoder_params",
+            "always_autocorrect_latin_enter_field",
             "always_autocorrect_post_correction",
             "always_autocorrect_should_autocorrect",
             "always_autocorrect_should_learn",
-            "always_autocorrect_should_show_suggestions"
+            "always_autocorrect_should_show_suggestions",
+            "always_autocorrect_spellcheck_sentence",
+            "always_autocorrect_spellcheck_word",
+            "always_autocorrect_spellcheck_words_multiple"
           ],
           "runtime_calls": [
             "ALWAYS_AUTOCORRECT_RUNTIME_ON_CREATE",
@@ -557,7 +567,11 @@
             "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_NUMERIC_DATE_TIME_GATE",
             "ALWAYS_AUTOCORRECT_RUNTIME_FILTER_PASSWORD_VARIATION",
             "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_EMAIL_DECODER_GATE",
-            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_SEARCH_DECODER_GATE"
+            "ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_SEARCH_DECODER_GATE",
+            "ALWAYS_AUTOCORRECT_RUNTIME_APPLY_ENTER_AUTOCORRECT",
+            "ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_SENTENCE_SPELLCHECK",
+            "ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_WORD_SPELLCHECK",
+            "ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_WORDS_MULTIPLE_SPELLCHECK"
           ]
         }
       ]

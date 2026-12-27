@@ -86,7 +86,7 @@ public final class GboardClipboardRuntimeBehaviorTest {
         Assert.assertEquals("m", handles.preferenceReadLongMethod.getName());
         Assert.assertEquals("s", handles.preferenceWriteLongMethod.getName());
         Assert.assertEquals("n", handles.adapterNotifyItemRemovedMethod.getName());
-        Assert.assertEquals("R", handles.adapterRefreshMethod.getName());
+        Assert.assertEquals("gC", handles.adapterRefreshMethod.getName());
 
         Object clip = newClip(7L, 1234L, 0, false, false);
         Assert.assertEquals(1234L, support.clipTimestamp(handles, clip));
@@ -316,6 +316,24 @@ public final class GboardClipboardRuntimeBehaviorTest {
         Assert.assertTrue(ttlResult.contains(pinned));
         Assert.assertTrue(ttlResult.contains(special));
         assertHeaderCounts(ttlResult);
+    }
+
+    @Test
+    public void skewedLastVisibleTimestampNeverHidesRecentClipsAndNoWriteWithoutOverflow()
+            throws Throwable {
+        long now = System.currentTimeMillis();
+        setRuntimePreferences(60_000L, 100, 5, false, false, false, "newest_first", 2);
+        Object recentClip = newClip(11L, now - 5_000L, 0, false, false);
+        setQueryItems(Arrays.asList(recentClip));
+        long persistedFutureTs = now + 3_600_000L;
+        setStaticLong("cht", "lastVisibleTimestamp", persistedFutureTs);
+
+        List<?> result = (List<?>) newLoaderAdapter().maybeBuildLoaderResult(newLoaderReceiver());
+        Assert.assertTrue(result.contains(recentClip));
+
+        java.lang.reflect.Field tsField = targetClass("cht").getDeclaredField("lastVisibleTimestamp");
+        tsField.setAccessible(true);
+        Assert.assertEquals(persistedFutureTs, tsField.getLong(null));
     }
 
     @Test

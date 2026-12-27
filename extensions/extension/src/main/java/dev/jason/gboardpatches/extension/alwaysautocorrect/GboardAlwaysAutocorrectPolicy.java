@@ -181,6 +181,43 @@ public final class GboardAlwaysAutocorrectPolicy {
                 || imeAction == EditorInfo.IME_ACTION_GO;
     }
 
+    public static boolean shouldForceEnterAutocorrect(
+            GboardAlwaysAutocorrectSettings.Snapshot snapshot,
+            EditorInfo editorInfo) {
+        if (snapshot == null || !snapshot.enabled || !snapshot.forceEnterAutocorrect) {
+            return false;
+        }
+        if (editorInfo == null) {
+            return false;
+        }
+        FieldProfile profile = classify(editorInfo);
+        if (profile.isPassword) {
+            return snapshot.forcePassword;
+        }
+        if (profile.isTypeNull) {
+            return snapshot.forceTypeNull
+                    || (profile.hasNoSuggestionsFlag && snapshot.forceAppOptOut);
+        }
+        if (profile.isNumericOrDateTime) {
+            return snapshot.forceNumericDateTime;
+        }
+        if (profile.isUri) {
+            return snapshot.forceUri;
+        }
+        if (profile.isEmail) {
+            return snapshot.forceEmail;
+        }
+        if (profile.isWebEditText) {
+            return snapshot.forceWebEditText;
+        }
+        return true;
+    }
+
+    public static boolean shouldSuppressSpellcheckPopup(
+            GboardAlwaysAutocorrectSettings.Snapshot snapshot) {
+        return snapshot != null && snapshot.suppressSpellcheckPopup;
+    }
+
     public static final class FieldProfile {
         public final boolean isPassword;
         public final boolean isTypeNull;

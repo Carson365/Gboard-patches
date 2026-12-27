@@ -197,6 +197,10 @@ internal enum class RuntimeCallId(internal val encodedAbi: String) {
     ALWAYS_AUTOCORRECT_RUNTIME_FILTER_PASSWORD_VARIATION("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->filterPasswordVariationGate(I)I"),
     ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_EMAIL_DECODER_GATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyBypassEmailDecoderGate(Z)Z"),
     ALWAYS_AUTOCORRECT_RUNTIME_BYPASS_SEARCH_DECODER_GATE("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyBypassSearchDecoderGate(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_APPLY_ENTER_AUTOCORRECT("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->applyForceEnterAutocorrect(Z)Z"),
+    ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_SENTENCE_SPELLCHECK("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->maybeSuppressSentenceSpellcheck(Ljava/lang/Object;[Landroid/view/textservice/TextInfo;)[Landroid/view/textservice/SentenceSuggestionsInfo;"),
+    ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_WORD_SPELLCHECK("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->maybeSuppressWordSpellcheck(Ljava/lang/Object;Landroid/view/textservice/TextInfo;)Landroid/view/textservice/SuggestionsInfo;"),
+    ALWAYS_AUTOCORRECT_RUNTIME_SUPPRESS_WORDS_MULTIPLE_SPELLCHECK("Ldev/jason/gboardpatches/extension/alwaysautocorrect/GboardAlwaysAutocorrectRuntime;->maybeSuppressWordSpellcheckMultiple(Ljava/lang/Object;[Landroid/view/textservice/TextInfo;)[Landroid/view/textservice/SuggestionsInfo;"),
 }
 
 internal data class RuntimeAbi(

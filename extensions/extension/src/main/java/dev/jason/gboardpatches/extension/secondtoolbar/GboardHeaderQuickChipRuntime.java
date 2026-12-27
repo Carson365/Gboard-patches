@@ -406,7 +406,7 @@ public final class GboardHeaderQuickChipRuntime {
             return;
         }
         if (state == null || !state.enabled || state.button == null) {
-            setChipVisibleAnimated(overlayHost, chip, false, 1f);
+            setChipVisibleAnimated(overlayHost, chip, false, 1f, false);
             restoreHeaderSpaceReservation();
             return;
         }
@@ -414,13 +414,21 @@ public final class GboardHeaderQuickChipRuntime {
         if (entryAnchor == null
                 || !isEffectivelyVisibleWithin(entryAnchor, overlayHost)
                 || (overlayHost.isAttachedToWindow() && !entryAnchor.isShown())) {
-            setChipVisibleAnimated(overlayHost, chip, false, 1f);
+            setChipVisibleAnimated(overlayHost, chip, false, 1f, true);
             restoreHeaderSpaceReservation();
             return;
         }
-        if ((!state.showWhileTyping && isTypingSuggestionsActive(headerHolder))
-                || isCopiedPrimaryChipVisible(headerHolder, state)) {
-            setChipVisibleAnimated(overlayHost, chip, false, 1f);
+        boolean copiedPrimaryVisible = isCopiedPrimaryChipVisible(headerHolder, state);
+        if (copiedPrimaryVisible
+                || (!state.showWhileTyping && isTypingSuggestionsActive(headerHolder))) {
+            setChipVisibleAnimated(overlayHost, chip, false, 1f, copiedPrimaryVisible);
+            restoreHeaderSpaceReservation();
+            return;
+        }
+
+        if ((overlayHost.isAttachedToWindow() || headerHolder.isAttachedToWindow())
+                && (!headerHolder.isLaidOut() || !entryAnchor.isLaidOut())) {
+            setChipVisibleAnimated(overlayHost, chip, false, 1f, true);
             restoreHeaderSpaceReservation();
             return;
         }
@@ -432,21 +440,32 @@ public final class GboardHeaderQuickChipRuntime {
             chipSize = dpToPx(chip.getContext(), 36);
         }
 
-        int anchorWidth = entryAnchor.getWidth() > 0
-                ? entryAnchor.getWidth()
-                : (entryAnchor.getLayoutParams() != null ? entryAnchor.getLayoutParams().width : 0);
-        int anchorHeight = entryAnchor.getHeight() > 0
-                ? entryAnchor.getHeight()
-                : (entryAnchor.getLayoutParams() != null ? entryAnchor.getLayoutParams().height : 0);
+        int anchorWidth = entryAnchor.getWidth();
+        int anchorHeight = entryAnchor.getHeight();
         if (anchorWidth <= 0 || anchorHeight <= 0) {
-            setChipVisibleAnimated(overlayHost, chip, false, 1f);
+            setChipVisibleAnimated(overlayHost, chip, false, 1f, true);
             restoreHeaderSpaceReservation();
             return;
         }
 
+        float[] headerOrigin = computeRelativeOrigin(overlayHost, headerHolder);
         float[] rel = computeRelativeOrigin(overlayHost, entryAnchor);
         float relX = rel[0];
         float relY = rel[1];
+        int headerWidth = headerHolder.getWidth();
+        int headerHeight = headerHolder.getHeight();
+        if (headerWidth > 0 && headerHeight > 0) {
+            boolean outsideHeaderY = (relY + anchorHeight) <= headerOrigin[1]
+                    || relY >= (headerOrigin[1] + headerHeight);
+            boolean outsideHeaderX = (relX + anchorWidth) <= headerOrigin[0]
+                    || relX >= (headerOrigin[0] + headerWidth);
+            if (outsideHeaderY || outsideHeaderX) {
+                setChipVisibleAnimated(overlayHost, chip, false, 1f, true);
+                restoreHeaderSpaceReservation();
+                return;
+            }
+        }
+
         boolean isRtl = headerHolder.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
         int gapPx = dpToPx(chip.getContext(), 4);
 
@@ -460,7 +479,15 @@ public final class GboardHeaderQuickChipRuntime {
             targetX = Math.max(0f, Math.min(targetX, hostWidth - chipSize));
         }
         int hostHeight = overlayHost.getHeight();
-        if (hostHeight > chipSize) {
+        if (headerHeight > chipSize) {
+            float minY = Math.max(0f, headerOrigin[1]);
+            float maxY = hostHeight > chipSize
+                    ? Math.min(headerOrigin[1] + headerHeight - chipSize, hostHeight - chipSize)
+                    : (headerOrigin[1] + headerHeight - chipSize);
+            if (maxY >= minY) {
+                targetY = Math.max(minY, Math.min(targetY, maxY));
+            }
+        } else if (hostHeight > chipSize) {
             targetY = Math.max(0f, Math.min(targetY, hostHeight - chipSize));
         }
 
@@ -469,26 +496,34 @@ public final class GboardHeaderQuickChipRuntime {
 
         chip.setTranslationX(targetX);
         chip.setTranslationY(targetY);
-        setChipVisibleAnimated(overlayHost, chip, true, state.button.disabled ? 0.38f : 1f);
+        setChipVisibleAnimated(
+                overlayHost, chip, true, state.button.disabled ? 0.38f : 1f, false);
     }
 
     private static void setChipVisibleAnimated(
             ViewGroup overlayHost,
             View chip,
             boolean visible,
-            float targetAlpha) {
+            float targetAlpha,
+            boolean immediate) {
         View prevChip = animatedChipRef.get();
         Boolean prevVisible = animatedTargetVisible;
         if (prevChip == chip && prevVisible != null && prevVisible.booleanValue() == visible) {
             if (visible && chip.getVisibility() == View.VISIBLE && !chip.hasTransientState()) {
                 chip.setAlpha(targetAlpha);
+            } else if (!visible && immediate && chip.getVisibility() != View.GONE) {
+                chip.animate().cancel();
+                chip.setAlpha(0f);
+                chip.setScaleX(1f);
+                chip.setScaleY(1f);
+                chip.setVisibility(View.GONE);
             }
             return;
         }
         animatedChipRef = new WeakReference<>(chip);
         animatedTargetVisible = visible;
         chip.animate().cancel();
-        if (!overlayHost.isAttachedToWindow()) {
+        if (!overlayHost.isAttachedToWindow() || (!visible && immediate)) {
             chip.setAlpha(visible ? targetAlpha : 0f);
             chip.setScaleX(1f);
             chip.setScaleY(1f);

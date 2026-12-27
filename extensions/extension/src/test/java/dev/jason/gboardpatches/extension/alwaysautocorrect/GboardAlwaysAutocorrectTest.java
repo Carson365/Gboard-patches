@@ -41,6 +41,8 @@ public final class GboardAlwaysAutocorrectTest {
         assertFalse(defaults.forceTypeNull);
         assertFalse(defaults.forceNumericDateTime);
         assertFalse(defaults.forcePassword);
+        assertTrue(defaults.forceEnterAutocorrect);
+        assertFalse(defaults.suppressSpellcheckPopup);
 
         EditorInfo noSuggest = info(
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0);
@@ -87,6 +89,10 @@ public final class GboardAlwaysAutocorrectTest {
         assertFalse(GboardAlwaysAutocorrectPolicy.shouldForceAutocorrect(onlyCommon, rawTerminal));
         assertFalse(GboardAlwaysAutocorrectPolicy.shouldForceAutocorrect(onlyCommon, numericField));
         assertFalse(GboardAlwaysAutocorrectPolicy.shouldForceAutocorrect(onlyCommon, passwordField));
+        assertTrue(GboardAlwaysAutocorrectPolicy.shouldForceEnterAutocorrect(onlyCommon, missingFlag));
+        assertTrue(GboardAlwaysAutocorrectPolicy.shouldForceEnterAutocorrect(onlyCommon, webField));
+        assertFalse(GboardAlwaysAutocorrectPolicy.shouldForceEnterAutocorrect(onlyCommon, uriField));
+        assertFalse(GboardAlwaysAutocorrectPolicy.shouldForceEnterAutocorrect(onlyCommon, passwordField));
         assertFalse(GboardAlwaysAutocorrectPolicy.shouldBypassTypeNullGate(onlyCommon, rawTerminal));
         assertFalse(GboardAlwaysAutocorrectPolicy.shouldBypassNumericDateTimeGate(
                 onlyCommon, numericField));
@@ -103,6 +109,8 @@ public final class GboardAlwaysAutocorrectTest {
         assertTrue(GboardAlwaysAutocorrectPolicy.shouldForceSuggestions(allEnabled, passwordField));
         assertFalse(GboardAlwaysAutocorrectPolicy.shouldForceLearning(allEnabled, passwordField));
         assertTrue(GboardAlwaysAutocorrectPolicy.shouldForceLearning(allEnabled, uriField));
+        assertTrue(GboardAlwaysAutocorrectPolicy.shouldForceEnterAutocorrect(allEnabled, uriField));
+        assertTrue(GboardAlwaysAutocorrectPolicy.shouldForceEnterAutocorrect(allEnabled, passwordField));
         assertTrue(GboardAlwaysAutocorrectPolicy.shouldBypassTypeNullGate(allEnabled, rawTerminal));
         assertTrue(GboardAlwaysAutocorrectPolicy.shouldBypassNumericDateTimeGate(
                 allEnabled, numericField));
@@ -128,8 +136,8 @@ public final class GboardAlwaysAutocorrectTest {
                 GboardAlwaysAutocorrectSettings.Snapshot.defaults());
         List<GboardPatchesSettingsContract.Section> sections = screen.getSections();
         assertEquals(3, sections.size());
-        assertEquals(1, sections.get(0).getItems().size());
-        assertEquals(4, sections.get(1).getItems().size());
+        assertEquals(2, sections.get(0).getItems().size());
+        assertEquals(5, sections.get(1).getItems().size());
         assertEquals(5, sections.get(2).getItems().size());
     }
 
@@ -186,6 +194,63 @@ public final class GboardAlwaysAutocorrectTest {
         EditorInfo search = info(InputType.TYPE_CLASS_TEXT, EditorInfo.IME_ACTION_SEARCH);
         GboardAlwaysAutocorrectRuntime.beginEval(search);
         assertFalse(GboardAlwaysAutocorrectRuntime.applyBypassSearchDecoderGate(true));
+        assertTrue(GboardAlwaysAutocorrectRuntime.applyForceEnterAutocorrect(false));
+
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_ENTER_AUTOCORRECT, false);
+        assertFalse(GboardAlwaysAutocorrectRuntime.applyForceEnterAutocorrect(false));
+        assertTrue(GboardAlwaysAutocorrectRuntime.applyForceEnterAutocorrect(true));
+    }
+
+    @Test
+    public void spellcheckPopupSuppressionReturnsCleanResultsWithoutDisablingInlineAutocorrect() {
+        Context context = RuntimeEnvironment.getApplication();
+        if (context.getApplicationInfo().metaData == null) {
+            context.getApplicationInfo().metaData = new android.os.Bundle();
+        }
+        context.getApplicationInfo().metaData.putBoolean(
+                dev.jason.gboardpatches.extension.settings.GboardPatchesFeatureAvailability.FEATURE_ALWAYS_AUTOCORRECT,
+                true);
+        GboardAlwaysAutocorrectSettings.writeEnabled(context, false);
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_SUPPRESS_SPELLCHECK_POPUP, false);
+        GboardAlwaysAutocorrectRuntime.onCreate(context);
+
+        android.view.textservice.TextInfo sample = new android.view.textservice.TextInfo("teh", 7, 9);
+        assertEquals(null, GboardAlwaysAutocorrectRuntime.maybeSuppressWordSpellcheck(null, sample));
+        assertEquals(
+                null,
+                GboardAlwaysAutocorrectRuntime.maybeSuppressSentenceSpellcheck(
+                        null, new android.view.textservice.TextInfo[] {sample}));
+        assertEquals(
+                null,
+                GboardAlwaysAutocorrectRuntime.maybeSuppressWordSpellcheckMultiple(
+                        null, new android.view.textservice.TextInfo[] {sample}));
+
+        GboardAlwaysAutocorrectSettings.writeFlag(
+                context, GboardAlwaysAutocorrectConfig.PREF_KEY_SUPPRESS_SPELLCHECK_POPUP, true);
+
+        android.view.textservice.SuggestionsInfo word =
+                GboardAlwaysAutocorrectRuntime.maybeSuppressWordSpellcheck(null, sample);
+        assertEquals(
+                android.view.textservice.SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY,
+                word.getSuggestionsAttributes());
+        assertEquals(0, word.getSuggestionsCount());
+        assertEquals(7, word.getCookie());
+        assertEquals(9, word.getSequence());
+
+        android.view.textservice.SentenceSuggestionsInfo[] sentences =
+                GboardAlwaysAutocorrectRuntime.maybeSuppressSentenceSpellcheck(
+                        null, new android.view.textservice.TextInfo[] {sample});
+        assertEquals(1, sentences.length);
+        assertEquals(0, sentences[0].getSuggestionsCount());
+
+        android.view.textservice.SuggestionsInfo[] multiple =
+                GboardAlwaysAutocorrectRuntime.maybeSuppressWordSpellcheckMultiple(
+                        null, new android.view.textservice.TextInfo[] {sample});
+        assertEquals(1, multiple.length);
+        assertEquals(7, multiple[0].getCookie());
+        assertEquals(9, multiple[0].getSequence());
     }
 
     private static EditorInfo info(int inputType, int imeOptions) {

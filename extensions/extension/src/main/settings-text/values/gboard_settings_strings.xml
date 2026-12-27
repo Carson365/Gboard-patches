@@ -1272,6 +1272,8 @@
     <string name="gboard_patches_always_autocorrect_section_general">General</string>
     <string name="gboard_patches_always_autocorrect_enabled_title">Enable Always Autocorrect overrides</string>
     <string name="gboard_patches_always_autocorrect_enabled_summary">Allow Gboard to autocorrect in restricted or opt-out fields matching the scenarios enabled below.</string>
+    <string name="gboard_patches_always_autocorrect_suppress_spellcheck_popup_title">Hide spellcheck underlines &amp; popups</string>
+    <string name="gboard_patches_always_autocorrect_suppress_spellcheck_popup_summary">Suppress Android spellchecker underlines and \"Add to dictionary / Delete\" popups while keeping inline typing suggestions and autocorrect active.</string>
     <string name="gboard_patches_always_autocorrect_section_standard">Common app &amp; field opt-outs</string>
     <string name="gboard_patches_always_autocorrect_app_opt_out_title">App no-suggestions / blocklists</string>
     <string name="gboard_patches_always_autocorrect_app_opt_out_summary">Override TYPE_TEXT_FLAG_NO_SUGGESTIONS and Gboard\'s per-app no-autocorrect list.</string>
@@ -1281,6 +1283,8 @@
     <string name="gboard_patches_always_autocorrect_search_filter_summary">Autocorrect search boxes and filter inputs (IME_ACTION_SEARCH or VARIATION_FILTER).</string>
     <string name="gboard_patches_always_autocorrect_web_edit_title">Web &amp; browser text fields</string>
     <string name="gboard_patches_always_autocorrect_web_edit_summary">Autocorrect WebView and in-app browser text inputs (VARIATION_WEB_EDIT_TEXT).</string>
+    <string name="gboard_patches_always_autocorrect_force_enter_title">Autocorrect on Enter key</string>
+    <string name="gboard_patches_always_autocorrect_force_enter_summary">Commit active autocorrect suggestions when pressing Enter in single-line, web, and multi-line text fields.</string>
     <string name="gboard_patches_always_autocorrect_section_restricted">Specialized &amp; sensitive fields</string>
     <string name="gboard_patches_always_autocorrect_uri_title">URL &amp; address bars</string>
     <string name="gboard_patches_always_autocorrect_uri_summary">Warning: may alter web addresses, hostnames, or URL paths while typing.</string>

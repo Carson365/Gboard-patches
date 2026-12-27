@@ -68,7 +68,7 @@ public final class GboardAlwaysAutocorrectSettingsFeature
             GboardPatchesSettingsContract.FeatureHost host,
             Context context,
             GboardAlwaysAutocorrectSettings.Snapshot snapshot) {
-        List<GboardPatchesSettingsContract.Row> generalRows = Collections.singletonList(
+        List<GboardPatchesSettingsContract.Row> generalRows = Arrays.asList(
                 new GboardPatchesSettingsContract.ToggleRow(
                         GboardSettingsText.get(context,
                                 R.string.gboard_patches_always_autocorrect_enabled_title),
@@ -78,6 +78,20 @@ public final class GboardAlwaysAutocorrectSettingsFeature
                         snapshot.enabled,
                         value -> {
                             GboardAlwaysAutocorrectSettings.writeEnabled(context, value);
+                            GboardPatchesSettingsContract.refresh(host);
+                        }),
+                new GboardPatchesSettingsContract.ToggleRow(
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_always_autocorrect_suppress_spellcheck_popup_title),
+                        GboardSettingsText.get(context,
+                                R.string.gboard_patches_always_autocorrect_suppress_spellcheck_popup_summary),
+                        true,
+                        snapshot.suppressSpellcheckPopup,
+                        value -> {
+                            GboardAlwaysAutocorrectSettings.writeFlag(
+                                    context,
+                                    GboardAlwaysAutocorrectConfig.PREF_KEY_SUPPRESS_SPELLCHECK_POPUP,
+                                    value);
                             GboardPatchesSettingsContract.refresh(host);
                         }));
 
@@ -101,7 +115,12 @@ public final class GboardAlwaysAutocorrectSettingsFeature
                         R.string.gboard_patches_always_autocorrect_web_edit_title,
                         R.string.gboard_patches_always_autocorrect_web_edit_summary,
                         GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_WEB_EDIT_TEXT,
-                        snapshot.forceWebEditText));
+                        snapshot.forceWebEditText),
+                scenarioRow(host, context, snapshot.enabled,
+                        R.string.gboard_patches_always_autocorrect_force_enter_title,
+                        R.string.gboard_patches_always_autocorrect_force_enter_summary,
+                        GboardAlwaysAutocorrectConfig.PREF_KEY_FORCE_ENTER_AUTOCORRECT,
+                        snapshot.forceEnterAutocorrect));
 
         List<GboardPatchesSettingsContract.Row> restrictedRows = Arrays.asList(
                 scenarioRow(host, context, snapshot.enabled,

@@ -93,9 +93,9 @@ class GboardWebClipboardRuntimePreservationTest {
     }
 
     private companion object {
-        // Includes GboardNativePasteChipBridge and direct SSE chip_sync handling without touching system clipboard.
+        // Includes GboardNativePasteChipBridge direct Lfpi dispatch, SSE backfill, and service teardown guard.
         const val RUNTIME_JAVA_SHA256 =
-            "2B81216F2F4B4A4E80EB5D1149E6F3B20D01DAA30E55A4FD118C61A7F94BDFE8"
+            "AB9CE24EAE03335FCE5FCEBA3CEEE919691183E1C594BEC0B943FD61388E9FC5"
         const val PORTAL_ASSETS_SHA256 =
             "3147017DAFD4EAD595D833C0746A0E0636ACD0CFC55990AF0663E8C9830146A0"
         const val RESOURCE_SHA256 =

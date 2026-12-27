@@ -23,6 +23,10 @@ public final class GboardAlwaysAutocorrectConfig {
             "pref_always_autocorrect_force_numeric_datetime";
     public static final String PREF_KEY_FORCE_PASSWORD =
             "pref_always_autocorrect_force_password";
+    public static final String PREF_KEY_FORCE_ENTER_AUTOCORRECT =
+            "pref_always_autocorrect_force_enter_autocorrect";
+    public static final String PREF_KEY_SUPPRESS_SPELLCHECK_POPUP =
+            "pref_always_autocorrect_suppress_spellcheck_popup";
 
     public static final boolean DEFAULT_ENABLED = false;
     public static final boolean DEFAULT_FORCE_APP_OPT_OUT = true;
@@ -34,6 +38,8 @@ public final class GboardAlwaysAutocorrectConfig {
     public static final boolean DEFAULT_FORCE_TYPE_NULL = false;
     public static final boolean DEFAULT_FORCE_NUMERIC_DATETIME = false;
     public static final boolean DEFAULT_FORCE_PASSWORD = false;
+    public static final boolean DEFAULT_FORCE_ENTER_AUTOCORRECT = true;
+    public static final boolean DEFAULT_SUPPRESS_SPELLCHECK_POPUP = false;
 
     private GboardAlwaysAutocorrectConfig() {
     }

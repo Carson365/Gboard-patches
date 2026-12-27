@@ -886,6 +886,9 @@ public final class U32HubSyncClient {
         Thread current = sseThread;
         if (SSE_RUNNING.get() && current != null && current.isAlive()
                 && (sseConnectedHealthy || sseConnecting)) {
+            if (sseConnectedHealthy) {
+                syncOnKeyboardOpenAsync(app, false, false, backfillIfNoReplay);
+            }
             return;
         }
         if (SSE_RUNNING.get()) {

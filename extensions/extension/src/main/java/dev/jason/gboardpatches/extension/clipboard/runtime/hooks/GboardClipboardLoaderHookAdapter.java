@@ -137,9 +137,11 @@ final class GboardClipboardLoaderHookAdapter {
         for (int i = 0; i < sections.recent.size() && visibleRecent.size() < visibleRecentLimit; i++) {
             visibleRecent.add(sections.recent.get(i));
         }
-        if (!visibleRecent.isEmpty()) {
+        if (sections.recent.size() > visibleRecentLimit && !visibleRecent.isEmpty()) {
+            long oldestVisibleTimestamp = support.clipTimestamp(
+                    handles, visibleRecent.get(visibleRecent.size() - 1));
             support.writeLastVisibleTimestamp(handles, context,
-                    support.clipTimestamp(handles, visibleRecent.get(visibleRecent.size() - 1)));
+                    Math.min(oldestVisibleTimestamp, System.currentTimeMillis()));
         }
 
         boolean primaryInserted = false;

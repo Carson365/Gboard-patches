@@ -999,6 +999,22 @@ public final class GboardSecondToolbarTest {
         assertEquals(View.VISIBLE, chip.getVisibility());
         assertTrue(96 + contentContainer.getPaddingLeft() > chipRight);
 
+        // Simulated header swap after deleting last character: anchor momentarily loses layout bounds.
+        float prevY = chip.getTranslationY();
+        service.headerHolder.layout(0, 600, 1080, 720);
+        headerRow.layout(0, 0, 1080, 120);
+        toolsEntry.layout(0, 0, 0, 0);
+        GboardHeaderQuickChipRuntime.refreshNowForTest();
+        assertEquals(View.GONE, chip.getVisibility());
+        assertEquals(0, contentContainer.getPaddingLeft());
+
+        // Restore valid laid-out bounds: chip reappears inside headerHolder vertical range.
+        toolsEntry.layout(0, 12, 96, 108);
+        GboardHeaderQuickChipRuntime.refreshNowForTest();
+        assertEquals(View.VISIBLE, chip.getVisibility());
+        assertTrue(chip.getTranslationY() >= 600f);
+        assertTrue(prevY >= 0f);
+
         GboardHeaderQuickChipRuntime.onSessionEnded();
         Shadows.shadowOf(Looper.getMainLooper()).idle();
         assertEquals(0, contentContainer.getPaddingLeft());

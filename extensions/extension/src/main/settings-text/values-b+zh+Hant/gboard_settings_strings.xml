@@ -1258,6 +1258,8 @@
     <string name="gboard_patches_always_autocorrect_section_general">一般</string>
     <string name="gboard_patches_always_autocorrect_enabled_title">啟用強制自動更正覆寫</string>
     <string name="gboard_patches_always_autocorrect_enabled_summary">允許 Gboard 在下方已勾選的情境中強制啟用自動更正與建議列。</string>
+    <string name="gboard_patches_always_autocorrect_suppress_spellcheck_popup_title">隱藏拼字檢查底線與彈出選單</string>
+    <string name="gboard_patches_always_autocorrect_suppress_spellcheck_popup_summary">隱藏系統拼字檢查底線與「新增至字典／刪除」彈出視窗，同時保留鍵盤建議列與自動更正。</string>
     <string name="gboard_patches_always_autocorrect_section_standard">常見 App 與欄位停用情境</string>
     <string name="gboard_patches_always_autocorrect_app_opt_out_title">App 停用建議或黑名單</string>
     <string name="gboard_patches_always_autocorrect_app_opt_out_summary">覆寫 TYPE_TEXT_FLAG_NO_SUGGESTIONS 與 Gboard 內建不自動更正的 App 清單。</string>
@@ -1267,6 +1269,8 @@
     <string name="gboard_patches_always_autocorrect_search_filter_summary">在搜尋欄與篩選欄（IME_ACTION_SEARCH 或 VARIATION_FILTER）中啟用自動更正。</string>
     <string name="gboard_patches_always_autocorrect_web_edit_title">網頁與瀏覽器文字框</string>
     <string name="gboard_patches_always_autocorrect_web_edit_summary">在 WebView 與瀏覽器一般輸入欄（VARIATION_WEB_EDIT_TEXT）中啟用自動更正。</string>
+    <string name="gboard_patches_always_autocorrect_force_enter_title">按 Enter 鍵時自動更正</string>
+    <string name="gboard_patches_always_autocorrect_force_enter_summary">在單行、網頁與多行文字欄位按下 Enter 鍵時套用目前的自動更正建議。</string>
     <string name="gboard_patches_always_autocorrect_section_restricted">進階與敏感欄位</string>
     <string name="gboard_patches_always_autocorrect_uri_title">網址與位址欄</string>
     <string name="gboard_patches_always_autocorrect_uri_summary">警告：可能會自動修改輸入中的網址、網域名稱或路徑。</string>
